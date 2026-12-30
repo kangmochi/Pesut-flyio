@@ -1,0 +1,32 @@
+# Secrets & local environment (NEVER commit!)
+.env
+.env.*
+*.pem
+*.key
+seed_local*
+secrets*
+
+# Local runtime state & databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/
+tmp/
+.cache/
+
+# Internal planning / blueprints (keep strictly outside Git)
+*blueprint*
+*recon*
+INTERNAL_NOTES*
+
+# Dependencies & build artifacts
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+venv/
+dist/
+.DS_Store
+Thumbs.db

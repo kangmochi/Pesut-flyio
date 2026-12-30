@@ -1,0 +1,16 @@
+{
+  "name": "pesut",
+  "version": "1.0.0",
+  "description": "Pesut — Read-only personal SaaS billing, global tax, and net-earnings agent running on Fly.io Sprites with zero-secret Paddle & Box connectors.",
+  "type": "module",
+  "main": "src/server.mjs",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "smoke": "node scripts/smoke_test.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "MIT"
+}

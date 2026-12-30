@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pesut — Read-Only SaaS Billing, Global Tax & Net-Earnings Agent</title>
+  <link rel="icon" type="image/jpeg" href="/pesut-logo.jpg" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            indigoDeep: "#23284F",
+            indigoCard: "#2E315D",
+            indigoMid: "#403D6E",
+            plumMuted: "#826897",
+            roseDust: "#D8A29E",
+            peachGold: "#F4C99E",
+          },
+          fontFamily: {
+            sans: ["Inter", "system-ui", "sans-serif"],
+            mono: ["JetBrains Mono", "monospace"],
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    :root {
+      --indigo-0: #23284F;
+      --indigo-25: #403D6E;
+      --indigo-50: #826897;
+      --indigo-75: #D8A29E;
+      --indigo-100: #F4C99E;
+    }
+    body {
+      background-color: #1B1F3F;
+      background-image:
+        radial-gradient(1200px 600px at 88% -10%, rgba(244, 201, 158, 0.14), transparent 60%),
+        radial-gradient(900px 500px at 10% 0%, rgba(130, 104, 151, 0.22), transparent 55%),
+        linear-gradient(180deg, #23284F 0%, #1B1F3F 100%);
+      color: #F6F3F9;
+      min-height: 100vh;
+    }
+    .indigo-hatch {
+      background-image: repeating-linear-gradient(
+        -45deg,
+        rgba(244, 201, 158, 0.08) 0px,
+        rgba(244, 201, 158, 0.08) 2px,
+        transparent 2px,
+        transparent 11px
+      );
+    }
+    .indigo-gradient-bar {
+      background: linear-gradient(90deg, #23284F 0%, #403D6E 25%, #826897 50%, #D8A29E 75%, #F4C99E 100%);
+    }
+    .glass-panel {
+      background: rgba(46, 49, 93, 0.72);
+      border: 1px solid rgba(130, 104, 151, 0.35);
+      backdrop-filter: blur(10px);
+    }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="font-sans antialiased">
+  <!-- Top Indigo Hour accent hairline -->
+  <div class="indigo-gradient-bar h-1.5 w-full"></div>
+
+  <!-- Header -->
+  <header class="border-b border-plumMuted/30 bg-indigoDeep/80 backdrop-blur sticky top-0 z-30">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-3.5">
+        <div class="w-11 h-11 rounded-full p-0.5 bg-gradient-to-tr from-plumMuted via-roseDust to-peachGold shadow-lg">
+          <img src="/pesut-logo.jpg" alt="Pesut Logo" class="w-full h-full rounded-full object-cover bg-white" />
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-lg font-bold tracking-tight text-white">Pesut</h1>
+            <span class="px-2 py-0.5 text-[11px] font-mono uppercase tracking-wider rounded-full bg-peachGold/15 text-peachGold border border-peachGold/35">
+              Read-Only Agent
+            </span>
+          </div>
+          <p class="text-xs text-roseDust/85">SaaS Billing, Global Tax &amp; Net-Earnings Auditor · Fly.io Sprite + Box</p>
+        </div>
+      </div>
+
+      <nav class="flex items-center gap-2.5 text-sm">
+        <a href="/" class="px-3 py-1.5 rounded-lg bg-indigoMid/80 text-white font-medium border border-plumMuted/40">
+          Agent Console
+        </a>
+        <a href="/proof" class="px-3 py-1.5 rounded-lg text-roseDust hover:text-white hover:bg-indigoMid/50 transition border border-transparent hover:border-plumMuted/30">
+          /proof &amp; Security
+        </a>
+        <button id="btnRunAudit" onclick="runLiveAudit()" class="px-4 py-1.5 rounded-lg font-semibold text-indigoDeep bg-gradient-to-r from-roseDust to-peachGold hover:brightness-105 active:scale-[0.99] transition shadow-md cursor-pointer">
+          Run Live Audit
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 sm:px-6 py-7 space-y-6">
+    <!-- Status Banner / 4-Cycle Agent Loop Indicator -->
+    <section class="glass-panel indigo-hatch rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+      <div class="space-y-1.5">
+        <div class="flex flex-wrap items-center gap-2 text-xs font-mono">
+          <span id="connPaddleBadge" class="px-2.5 py-1 rounded-md bg-indigoDeep/90 border border-plumMuted/40 text-peachGold">
+            Paddle Adapter: checking…
+          </span>
+          <span id="connBoxBadge" class="px-2.5 py-1 rounded-md bg-indigoDeep/90 border border-plumMuted/40 text-roseDust">
+            Box Connector: checking…
+          </span>
+          <span id="storageBadge" class="px-2.5 py-1 rounded-md bg-indigoDeep/90 border border-plumMuted/40 text-white/80">
+            Memory: SQLite
+          </span>
+        </div>
+        <p id="statusSubtitle" class="text-sm text-white/85">
+          Autonomous 4-cycle loop: <span class="text-peachGold font-medium">Observe</span> (Paddle + Box Policy) →
+          <span class="text-peachGold font-medium">Triage</span> (Escalate vs Auto-Suppress) →
+          <span class="text-peachGold font-medium">Draft Actions</span> →
+          <span class="text-peachGold font-medium">Remember Exceptions</span>.
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+        <button id="btnPreviewPack" onclick="openPackPreview()" class="px-3.5 py-2 rounded-lg text-xs font-medium bg-indigoDeep/90 hover:bg-indigoMid text-white border border-plumMuted/45 transition cursor-pointer">
+          Preview Evidence Pack
+        </button>
+        <button id="btnPublishBox" onclick="publishToBox()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-indigoMid hover:bg-plumMuted/80 text-peachGold border border-peachGold/40 transition cursor-pointer">
+          Publish Audit Pack to Box
+        </button>
+      </div>
+    </section>
+
+    <!-- Toast / Alert Bar -->
+    <div id="alertBox" class="hidden rounded-xl px-4 py-3 text-sm font-medium border"></div>
+
+    <!-- KPI Grid -->
+    <section class="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+      <div class="glass-panel rounded-xl p-4">
+        <div class="text-[11px] font-mono uppercase tracking-wider text-roseDust/90">Net Earnings</div>
+        <div id="kpiNet" class="text-2xl font-bold tabular-nums text-peachGold mt-1">—</div>
+        <div id="kpiTxns" class="text-[11px] text-white/60 mt-1">Completed txns</div>
+      </div>
+      <div class="glass-panel rounded-xl p-4">
+        <div class="text-[11px] font-mono uppercase tracking-wider text-roseDust/90">Global Digital Tax</div>
+        <div id="kpiTax" class="text-2xl font-bold tabular-nums text-white mt-1">—</div>
+        <div id="kpiCountries" class="text-[11px] text-white/60 mt-1">Across countries</div>
+      </div>
+      <div class="glass-panel rounded-xl p-4">
+        <div class="text-[11px] font-mono uppercase tracking-wider text-roseDust/90">Paddle Fees</div>
+        <div id="kpiFee" class="text-2xl font-bold tabular-nums text-white/90 mt-1">—</div>
+        <div id="kpiGross" class="text-[11px] text-white/60 mt-1">Gross subtotal</div>
+      </div>
+      <div class="glass-panel rounded-xl p-4 border-roseDust/50">
+        <div class="text-[11px] font-mono uppercase tracking-wider text-roseDust">Escalated Risks</div>
+        <div id="kpiEscalated" class="text-2xl font-bold tabular-nums text-roseDust mt-1">—</div>
+        <div id="kpiExposure" class="text-[11px] text-white/65 mt-1">Monthly exposure</div>
+      </div>
+      <div class="glass-panel rounded-xl p-4 col-span-2 lg:col-span-1">
+        <div class="text-[11px] font-mono uppercase tracking-wider text-plumMuted">Auto-Suppressed</div>
+        <div id="kpiSuppressed" class="text-2xl font-bold tabular-nums text-white mt-1">—</div>
+        <div id="kpiLastRun" class="text-[11px] text-white/60 mt-1">Learned exceptions</div>
+      </div>
+    </section>
+
+    <!-- Box Published Confirmation Banner -->
+    <section id="boxPublishedBanner" class="hidden glass-panel rounded-xl p-4 border-peachGold/45 bg-indigoMid/50">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <span class="text-xs font-mono uppercase text-peachGold">Published to Box · Bookkeeping-Ready Evidence Pack</span>
+          <div id="boxPublishedPath" class="text-sm font-semibold text-white mt-0.5"></div>
+        </div>
+        <div id="boxPublishedFiles" class="flex flex-wrap gap-2 text-xs font-mono"></div>
+      </div>
+    </section>
+
+    <!-- Main Two-Column Content: Action Queue + Global Tax Ledger -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <!-- Left (7 cols): Autonomous Triage & Human-in-the-Loop Action Queue -->
+      <div class="lg:col-span-7 space-y-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 class="text-base font-semibold text-white">Autonomous Triage &amp; Action Queue</h2>
+            <p class="text-xs text-white/65">Read-only guardrails: Pesut triages, drafts outreach/remediation, and learns from owner exceptions.</p>
+          </div>
+          <span id="policyHashChip" class="text-[11px] font-mono px-2.5 py-1 rounded-md bg-indigoDeep border border-plumMuted/40 text-white/75">
+            Box Policy: —
+          </span>
+        </div>
+
+        <div id="findingsList" class="space-y-3.5">
+          <div class="glass-panel rounded-xl p-6 text-center text-sm text-white/70">
+            No audit run cached yet. Click <span class="text-peachGold font-semibold">Run Live Audit</span> to inspect live Paddle Sandbox data against your Box policy.
+          </div>
+        </div>
+      </div>
+
+      <!-- Right (5 cols): Global Digital Tax & Net-Earnings per Country + Exception Ledger -->
+      <div class="lg:col-span-5 space-y-6">
+        <div class="glass-panel rounded-2xl overflow-hidden">
+          <div class="px-4 py-3.5 border-b border-plumMuted/30 flex items-center justify-between indigo-hatch">
+            <div>
+              <h2 class="text-sm font-semibold text-white">Global Tax &amp; Net Earnings by Country</h2>
+              <p class="text-[11px] text-white/65">From <code class="text-peachGold">status=completed</code> transactions (<code class="text-peachGold">include=address</code>)</p>
+            </div>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs text-left">
+              <thead class="bg-indigoDeep/70 text-[11px] font-mono uppercase text-roseDust/85">
+                <tr>
+                  <th class="px-3.5 py-2.5">Country</th>
+                  <th class="px-2.5 py-2.5 text-right">Txns</th>
+                  <th class="px-2.5 py-2.5 text-right">Tax</th>
+                  <th class="px-2.5 py-2.5 text-right">Fee</th>
+                  <th class="px-3.5 py-2.5 text-right">Net</th>
+                </tr>
+              </thead>
+              <tbody id="taxTableBody" class="divide-y divide-plumMuted/20 tabular-nums">
+                <tr>
+                  <td colspan="5" class="px-4 py-6 text-center text-white/55">Run an audit to populate country tax &amp; net-earnings rows.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Persistent Exception Ledger -->
+        <div class="glass-panel rounded-2xl overflow-hidden">
+          <div class="px-4 py-3 border-b border-plumMuted/30 flex items-center justify-between">
+            <div>
+              <h2 class="text-sm font-semibold text-white">Persistent Exception Memory</h2>
+              <p class="text-[11px] text-white/65">Owner-approved rules that change Pesut's future triage</p>
+            </div>
+            <span id="exceptionCountChip" class="text-xs font-mono px-2 py-0.5 rounded bg-indigoDeep text-peachGold border border-plumMuted/40">0</span>
+          </div>
+          <div id="exceptionsList" class="p-4 space-y-2.5 text-xs text-white/70">
+            No exceptions approved yet.
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal: Evidence Pack Preview -->
+  <div id="packModal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass-panel rounded-2xl max-w-4xl w-full max-h-[85vh] flex flex-col overflow-hidden border-peachGold/40">
+      <div class="px-5 py-3.5 border-b border-plumMuted/30 flex items-center justify-between bg-indigoDeep">
+        <div class="flex items-center gap-3">
+          <h3 class="text-sm font-semibold text-white">Bookkeeping-Ready Evidence Pack Preview</h3>
+          <div id="packTabs" class="flex gap-1.5 text-xs font-mono"></div>
+        </div>
+        <button onclick="closePackPreview()" class="text-white/70 hover:text-white text-sm px-2 py-1 cursor-pointer">✕ Close</button>
+      </div>
+      <pre id="packContent" class="p-5 text-xs font-mono text-white/90 overflow-auto whitespace-pre-wrap flex-1 bg-[#161933]"></pre>
+    </div>
+  </div>
+
+  <!-- Modal: Approve Exception -->
+  <div id="exceptionModal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass-panel rounded-2xl max-w-md w-full p-5 space-y-4 border-peachGold/45 bg-indigoDeep">
+      <h3 class="text-base font-semibold text-white">Approve Exception (Teach Pesut)</h3>
+      <p id="exModalSubtitle" class="text-xs text-white/75"></p>
+      <textarea id="exReasonInput" rows="3" class="w-full rounded-lg bg-[#161933] border border-plumMuted/50 px-3 py-2 text-sm text-white focus:outline-none focus:border-peachGold" placeholder="e.g., Eve intentionally purchased 2 Pro seats for her design team"></textarea>
+      <div class="flex justify-end gap-2">
+        <button onclick="closeExceptionModal()" class="px-3.5 py-1.5 rounded-lg text-xs text-white/80 hover:bg-indigoMid cursor-pointer">Cancel</button>
+        <button onclick="submitException()" class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-gradient-to-r from-roseDust to-peachGold text-indigoDeep cursor-pointer">Save to Memory</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentState = null;
+    let pendingException = null;
+    let packFiles = [];
+
+    function fmtMoney(cents, currency = "USD") {
+      if (cents === null || cents === undefined) return "—";
+      const val = (Number(cents) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      return currency === "USD" ? `$${val}` : `${currency} ${val}`;
+    }
+
+    function esc(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function showAlert(msg, type = "info") {
+      const box = document.getElementById("alertBox");
+      box.className = "rounded-xl px-4 py-3 text-sm font-medium border ";
+      if (type === "error") {
+        box.className += "bg-roseDust/15 border-roseDust text-roseDust";
+      } else if (type === "success") {
+        box.className += "bg-peachGold/15 border-peachGold/60 text-peachGold";
+      } else {
+        box.className += "bg-indigoMid/70 border-plumMuted text-white";
+      }
+      box.textContent = msg;
+      box.classList.remove("hidden");
+    }
+
+    async function loadState() {
+      const res = await fetch("/api/state");
+      currentState = await res.json();
+      renderState();
+    }
+
+    function renderState() {
+      const { connectors, latestRun, exceptions, storageMode } = currentState;
+
+      const pBadge = document.getElementById("connPaddleBadge");
+      pBadge.textContent = connectors.paddle.configured
+        ? `Paddle Adapter: Connected (${connectors.paddle.source})`
+        : "Paddle Adapter: Not Configured";
+      pBadge.className = `px-2.5 py-1 rounded-md border text-xs font-mono ${
+        connectors.paddle.configured
+          ? "bg-indigoDeep/90 border-peachGold/45 text-peachGold"
+          : "bg-indigoDeep/90 border-roseDust/50 text-roseDust"
+      }`;
+
+      const bBadge = document.getElementById("connBoxBadge");
+      bBadge.textContent = connectors.box.configured
+        ? `Box Connector: Connected (${connectors.box.source})`
+        : "Box Connector: Not Configured";
+      bBadge.className = `px-2.5 py-1 rounded-md border text-xs font-mono ${
+        connectors.box.configured
+          ? "bg-indigoDeep/90 border-peachGold/45 text-peachGold"
+          : "bg-indigoDeep/90 border-roseDust/50 text-roseDust"
+      }`;
+
+      document.getElementById("storageBadge").textContent = `Memory: ${String(storageMode || "sqlite").toUpperCase()}`;
+
+      renderExceptions(exceptions || []);
+
+      if (!latestRun) return;
+      const s = latestRun.summary;
+      const cur = s.currency || "USD";
+
+      document.getElementById("kpiNet").textContent = fmtMoney(s.totalNetEarningsCents, cur);
+      document.getElementById("kpiTxns").textContent = `${s.completedTransactionsScanned} completed txns`;
+      document.getElementById("kpiTax").textContent = fmtMoney(s.totalTaxCents, cur);
+      document.getElementById("kpiCountries").textContent = `Across ${s.countriesObserved} country(ies)`;
+      document.getElementById("kpiFee").textContent = fmtMoney(s.totalFeeCents, cur);
+      document.getElementById("kpiGross").textContent = `Gross ${fmtMoney(s.totalGrossCents, cur)}`;
+      document.getElementById("kpiEscalated").textContent = String(s.escalatedCount);
+      document.getElementById("kpiExposure").textContent = `${fmtMoney(s.monthlyExposureCents, cur)}/mo exposure`;
+      document.getElementById("kpiSuppressed").textContent = String(s.suppressedCount);
+      document.getElementById("kpiLastRun").textContent = latestRun.totalDurationMs
+        ? `Live run: ${latestRun.totalDurationMs}ms`
+        : "Cached snapshot";
+
+      document.getElementById("policyHashChip").textContent = latestRun.policyMeta
+        ? `Box Policy: ${latestRun.policyMeta.fileName} (${(latestRun.policyMeta.sha256 || "").slice(0, 8)})`
+        : "Box Policy: —";
+
+      // Box publish banner
+      const pub = latestRun.boxPublishResult;
+      const pubBanner = document.getElementById("boxPublishedBanner");
+      if (pub) {
+        pubBanner.classList.remove("hidden");
+        document.getElementById("boxPublishedPath").textContent = `${pub.runFolderPath} (Folder ID: ${pub.runFolderId})`;
+        document.getElementById("boxPublishedFiles").innerHTML = (pub.files || [])
+          .map((f) => `<span class="px-2.5 py-1 rounded bg-indigoDeep border border-plumMuted/40 text-peachGold">${esc(f.fileName)} · #${esc(f.fileId)}</span>`)
+          .join("");
+      } else {
+        pubBanner.classList.add("hidden");
+      }
+
+      renderFindings(latestRun.findings || []);
+      renderTaxTable(latestRun.taxByCountry || []);
+    }
+
+    function renderFindings(findings) {
+      const el = document.getElementById("findingsList");
+      if (!findings.length) {
+        el.innerHTML = `<div class="glass-panel rounded-xl p-6 text-center text-sm text-peachGold">All clear — 0 billing anomalies detected against your Box policy.</div>`;
+        return;
+      }
+
+      el.innerHTML = findings.map((f, idx) => {
+        const suppressed = f.triageDecision === "AUTO-SUPPRESSED";
+        const badgeClass = suppressed
+          ? "bg-plumMuted/25 text-white/80 border-plumMuted/50"
+          : "bg-roseDust/20 text-roseDust border-roseDust/50";
+        const emailDraft = f.actionDraft?.emailDraft;
+        const draftId = `draft-${idx}`;
+
+        return `
+          <article class="glass-panel rounded-2xl p-4 space-y-3 ${suppressed ? "opacity-75" : ""}">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                  <span class="px-2 py-0.5 rounded border ${badgeClass} font-semibold">${esc(f.triageDecision)}</span>
+                  <span class="px-2 py-0.5 rounded bg-indigoDeep border border-plumMuted/40 text-peachGold">${esc(f.ruleId)}</span>
+                  <span class="px-2 py-0.5 rounded bg-indigoDeep/70 text-white/70">${esc(f.deltaStatus)}</span>
+                </div>
+                <h3 class="text-sm font-semibold text-white">${esc(f.title)}</h3>
+              </div>
+              <div class="text-right">
+                <div class="text-sm font-bold font-mono tabular-nums ${suppressed ? "text-white/50 line-through" : "text-peachGold"}">
+                  ${fmtMoney(f.monthlyExposureCents, f.currencyCode)}/mo
+                </div>
+                <div class="text-[11px] font-mono text-white/55">${esc((f.objectIds || []).join(", "))}</div>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs bg-indigoDeep/65 rounded-xl p-3 border border-plumMuted/25">
+              <div>
+                <div class="text-[10px] font-mono uppercase text-roseDust/80">Expected (Box Policy)</div>
+                <div class="text-white/85 mt-0.5">${esc(f.evidence?.expected)}</div>
+              </div>
+              <div>
+                <div class="text-[10px] font-mono uppercase text-peachGold/90">Actual (Live Paddle API)</div>
+                <div class="text-white mt-0.5">${esc(f.evidence?.actual)}</div>
+              </div>
+            </div>
+
+            ${suppressed && f.exception ? `
+              <div class="flex items-center justify-between gap-2 text-xs bg-plumMuted/15 border border-plumMuted/35 rounded-lg px-3 py-2">
+                <div><span class="font-mono text-peachGold">Learned Exception:</span> "${esc(f.exception.reason)}"</div>
+                <button onclick="revokeException('${esc(f.fingerprint)}')" class="text-roseDust hover:underline font-mono shrink-0 cursor-pointer">Revoke</button>
+              </div>
+            ` : `
+              <div class="space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <button onclick="toggleDraft('${draftId}')" class="text-xs font-mono text-peachGold hover:underline cursor-pointer">
+                    ▸ Inspect Drafted Action Queue (${(f.actionDraft?.steps || []).length} steps${emailDraft ? " + email draft" : ""})
+                  </button>
+                  <button onclick='openExceptionModal(${JSON.stringify({ fingerprint: f.fingerprint, ruleId: f.ruleId, customerEmail: f.customerEmail, title: f.title })})'
+                    class="px-3 py-1 rounded-lg text-xs font-medium bg-indigoDeep hover:bg-indigoMid text-white border border-plumMuted/50 transition cursor-pointer">
+                    Approve Exception
+                  </button>
+                </div>
+                <div id="${draftId}" class="hidden rounded-xl bg-[#161933] border border-plumMuted/35 p-3.5 space-y-2.5 text-xs">
+                  <div class="text-peachGold font-semibold">${esc(f.actionDraft?.headline)}</div>
+                  <div class="text-[11px] font-mono text-roseDust/85">${esc(f.actionDraft?.readOnlyNote)}</div>
+                  <ul class="list-disc pl-4 space-y-1 text-white/85">
+                    ${(f.actionDraft?.steps || []).map((st) => `<li>${esc(st)}</li>`).join("")}
+                  </ul>
+                  ${emailDraft ? `
+                    <div class="mt-2 pt-2 border-t border-plumMuted/25 space-y-1">
+                      <div class="flex items-center justify-between">
+                        <span class="font-mono text-[11px] text-roseDust">Draft Follow-Up Email → ${esc(emailDraft.to)}</span>
+                        <button onclick="copyText(${JSON.stringify(emailDraft.body)})" class="px-2 py-0.5 rounded bg-indigoMid text-peachGold font-mono text-[11px] cursor-pointer">Copy Draft</button>
+                      </div>
+                      <div class="font-semibold text-white/90">Subject: ${esc(emailDraft.subject)}</div>
+                      <pre class="whitespace-pre-wrap font-sans text-white/80 bg-indigoDeep/60 p-2.5 rounded-lg">${esc(emailDraft.body)}</pre>
+                    </div>
+                  ` : ""}
+                </div>
+              </div>
+            `}
+          </article>
+        `;
+      }).join("");
+    }
+
+    function renderTaxTable(rows) {
+      const tbody = document.getElementById("taxTableBody");
+      if (!rows.length) {
+        tbody.innerHTML = `<tr><td colspan="5" class="px-4 py-6 text-center text-white/55">No completed transactions with address found yet.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = rows.map((r) => `
+        <tr class="hover:bg-indigoMid/35 transition">
+          <td class="px-3.5 py-2.5 font-mono font-semibold text-white">
+            ${esc(r.countryCode)}
+            <span class="block text-[10px] font-normal text-white/55">${r.effectiveTaxRatePct}% eff. tax</span>
+          </td>
+          <td class="px-2.5 py-2.5 text-right text-white/85">${r.transactionCount}</td>
+          <td class="px-2.5 py-2.5 text-right text-roseDust">${fmtMoney(r.taxCents, r.currencyCode)}</td>
+          <td class="px-2.5 py-2.5 text-right text-white/75">${fmtMoney(r.feeCents, r.currencyCode)}</td>
+          <td class="px-3.5 py-2.5 text-right font-semibold text-peachGold">${fmtMoney(r.earningsCents, r.currencyCode)}</td>
+        </tr>
+      `).join("");
+    }
+
+    function renderExceptions(exceptions) {
+      document.getElementById("exceptionCountChip").textContent = String(exceptions.length);
+      const el = document.getElementById("exceptionsList");
+      if (!exceptions.length) {
+        el.innerHTML = `<div class="text-white/55">No exceptions approved yet. Click <strong>Approve Exception</strong> on any finding to teach Pesut.</div>`;
+        return;
+      }
+      el.innerHTML = exceptions.map((ex) => `
+        <div class="rounded-lg bg-indigoDeep/75 border border-plumMuted/35 p-2.5 flex items-start justify-between gap-2">
+          <div class="space-y-0.5">
+            <div class="font-mono text-[11px] text-peachGold">${esc(ex.ruleId)} · ${esc(ex.customerEmail || ex.fingerprint)}</div>
+            <div class="text-white/85">"${esc(ex.reason)}"</div>
+          </div>
+          <button onclick="revokeException('${esc(ex.fingerprint)}')" class="text-[11px] font-mono text-roseDust hover:underline shrink-0 cursor-pointer">Revoke</button>
+        </div>
+      `).join("");
+    }
+
+    function toggleDraft(id) {
+      const el = document.getElementById(id);
+      if (el) el.classList.toggle("hidden");
+    }
+
+    function copyText(text) {
+      navigator.clipboard?.writeText(text);
+      showAlert("Draft email copied to clipboard!", "success");
+    }
+
+    async function runLiveAudit() {
+      const btn = document.getElementById("btnRunAudit");
+      btn.disabled = true;
+      btn.textContent = "Auditing Live…";
+      showAlert("Querying live Paddle Sandbox (include=address) + Box pricing-policy.json via zero-secret Sprites Gateway…", "info");
+      try {
+        const res = await fetch("/api/audit/run", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Live audit failed");
+        currentState.latestRun = data.run;
+        currentState.exceptions = data.exceptions;
+        renderState();
+        showAlert(`Live audit complete in ${data.run.totalDurationMs}ms — ${data.run.summary.escalatedCount} escalated, ${data.run.summary.suppressedCount} auto-suppressed, ${data.run.summary.countriesObserved} countries reconciled.`, "success");
+      } catch (err) {
+        showAlert(`Live audit error: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Run Live Audit";
+      }
+    }
+
+    async function publishToBox() {
+      const btn = document.getElementById("btnPublishBox");
+      btn.disabled = true;
+      btn.textContent = "Publishing…";
+      try {
+        const res = await fetch("/api/box/publish", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Box publish failed");
+        currentState.latestRun = data.latestRun;
+        renderState();
+        showAlert(`Uploaded 3 Bookkeeping Evidence Pack files to Box (${data.publishResult.runFolderPath})!`, "success");
+      } catch (err) {
+        showAlert(`Box publish error: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Publish Audit Pack to Box";
+      }
+    }
+
+    function openExceptionModal(item) {
+      pendingException = item;
+      document.getElementById("exModalSubtitle").textContent = `${item.ruleId} — ${item.title}`;
+      document.getElementById("exReasonInput").value = item.customerEmail?.includes("eve")
+        ? "Customer Eve intentionally purchased 2 Pro seats for her design team."
+        : "";
+      document.getElementById("exceptionModal").classList.remove("hidden");
+    }
+
+    function closeExceptionModal() {
+      pendingException = null;
+      document.getElementById("exceptionModal").classList.add("hidden");
+    }
+
+    async function submitException() {
+      if (!pendingException) return;
+      const reason = document.getElementById("exReasonInput").value.trim();
+      if (!reason) return showAlert("Please enter a short reason for this exception.", "error");
+      const res = await fetch("/api/exceptions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...pendingException, reason }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        currentState.latestRun = data.latestRun;
+        currentState.exceptions = data.exceptions;
+        closeExceptionModal();
+        renderState();
+        showAlert("Exception learned & persisted to SQLite. Pesut now auto-suppresses this finding!", "success");
+      }
+    }
+
+    async function revokeException(fp) {
+      const res = await fetch(`/api/exceptions/${encodeURIComponent(fp)}`, { method: "DELETE" });
+      const data = await res.json();
+      if (res.ok) {
+        currentState.latestRun = data.latestRun;
+        currentState.exceptions = data.exceptions;
+        renderState();
+        showAlert("Exception revoked — Pesut re-escalated the finding.", "info");
+      }
+    }
+
+    async function openPackPreview() {
+      try {
+        const res = await fetch("/api/box/pack-preview");
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "No run available");
+        packFiles = data.files || [];
+        document.getElementById("packTabs").innerHTML = packFiles
+          .map((f, i) => `<button onclick="selectPackTab(${i})" class="px-2.5 py-1 rounded bg-indigoMid text-peachGold hover:brightness-110 cursor-pointer">${esc(f.fileName)}</button>`)
+          .join("");
+        selectPackTab(0);
+        document.getElementById("packModal").classList.remove("hidden");
+      } catch (err) {
+        showAlert(err.message, "error");
+      }
+    }
+
+    function selectPackTab(idx) {
+      const f = packFiles[idx];
+      if (f) document.getElementById("packContent").textContent = f.content;
+    }
+
+    function closePackPreview() {
+      document.getElementById("packModal").classList.add("hidden");
+    }
+
+    loadState();
+  </script>
+</body>
+</html>

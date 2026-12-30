@@ -1,0 +1,22 @@
+{
+  "policy_version": "2026-12-31",
+  "currency": "USD",
+  "max_past_due_days": 7,
+  "plans": {
+    "pro_monthly": {
+      "label": "Pro Monthly",
+      "expected_amount_cents": 4900,
+      "billing_cycle": "month"
+    },
+    "team_monthly": {
+      "label": "Team Monthly",
+      "expected_amount_cents": 9900,
+      "billing_cycle": "month"
+    }
+  },
+  "expired_discounts": [
+    "PROMO50_2025",
+    "LAUNCH50"
+  ],
+  "notes": "Official personal SaaS billing & release policy enforced by Pesut."
+}
