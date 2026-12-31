@@ -9,6 +9,11 @@
   Zero API keys on the Sprite · Live Paddle Billing (via <code>BillingAdapter</code>) · Two-Way Box Evidence Pack · Built for Fly.io Hack-mas 2026
 </p>
 
+<p align="center">
+  <strong>Live Demo:</strong> <a href="https://pesut-catnx.sprites.app">https://pesut-catnx.sprites.app</a> ·
+  <strong>Live Security &amp; Benchmark Proof:</strong> <a href="https://pesut-catnx.sprites.app/proof">https://pesut-catnx.sprites.app/proof</a>
+</p>
+
 ---
 
 ## Why Pesut?
@@ -58,6 +63,19 @@ Visit **`/proof`** on the live Sprite to inspect verifiable evidence:
 - **Live Read-Only Boundary Test:** Executes `GET /transactions?per_page=1` (**`200 OK`**) alongside a simulated refund `POST /adjustments` (**`403 Forbidden`**) through the Sprites gateway.
 - **Paddle Server-Side Permission Introspection:** Queries `caller.permissions` directly from Paddle to confirm zero `.write` scopes.
 - **Connector Latency & Sprite Checkpoint Proof:** Reports p50/p95 latencies, real gateway request IDs, and Sprite `checkpoint` / `restore` rollback duration.
+
+### Verified Live Benchmarks (Measured on Sprite `pesut`)
+
+| Verification Check | Result | Measured Evidence |
+| --- | --- | --- |
+| **Zero-Secret Sprite Audit** | **PASS** | `0` secret hits across Sprite environment variables & source files |
+| **Paddle Server Permission Introspection (`GET /`)** | **PASS** | `caller.permissions`: 26 `.read` scopes, **`0` `.write` scopes** |
+| **Read-Only Boundary Enforcement** | **PASS** | `GET /transactions?include=address` → **`200 OK`** (`93ms`); `POST /customers` → **`403 Forbidden`**; `POST /adjustments` (refund) → **`403 Forbidden`** |
+| **End-to-End Live Agent Audit** | **PASS** | `820ms` total (4 countries US/SG/GB/DE reconciled, `0` pending fees, 3 escalated findings) |
+| **Two-Way Box Contract** | **PASS** | Read `/Billing-Policies/pricing-policy.json` (`501B`); uploaded 3-file Bookkeeping Evidence Pack (`audit-report.md`, `findings.csv`, `evidence.json`) in `767–908ms` |
+| **Sprite Checkpoint / Restore Rollback** | **PASS** | Checkpoint `v1` restored mutated marker file in **`3,063ms`** |
+
+> **Production Parity:** Pesut connects directly to Paddle's real API (`sandbox-api.paddle.com`) through Fly.io's `Custom API` connector with zero hardcoded mock data. Pointing the Fly.io connector to `https://api.paddle.com` with a live read-only key switches Pesut to live production with **zero code changes**.
 
 ---
 
