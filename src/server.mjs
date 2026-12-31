@@ -460,7 +460,6 @@ const server = http.createServer(async (req, res) => {
           publishResult.packDigest = packDigest;
 
           latestRun.boxPublishResult = publishResult;
-          latestRun.telemetry = [...(latestRun.telemetry || []), ...(publishResult.telemetry || [])];
           store.saveAuditRun(latestRun);
           store.logAction("BOX_PACK_PUBLISHED", latestRun.runId, {
             status: publishResult.status,
@@ -478,7 +477,6 @@ const server = http.createServer(async (req, res) => {
           if (err?.partialResult) {
             err.partialResult.packDigest = packDigest;
             latestRun.boxPublishResult = err.partialResult;
-            latestRun.telemetry = [...(latestRun.telemetry || []), ...(err.partialResult.telemetry || [])];
             store.saveAuditRun(latestRun);
             store.logAction("BOX_PACK_PARTIAL_OR_FAILED", latestRun.runId, {
               status: err.partialResult.status,
@@ -507,7 +505,11 @@ const server = http.createServer(async (req, res) => {
       const { connectors } = await getClients(false);
       const zeroSecret = runZeroSecretAudit(PROJECT_ROOT);
       const latestRun = store.getLatestRun();
-      const latency = summarizeLatency(latestRun?.telemetry || []);
+      const combinedTelemetry = [
+        ...(latestRun?.telemetry || []),
+        ...(latestRun?.boxPublishResult?.telemetry || []),
+      ];
+      const latency = summarizeLatency(combinedTelemetry);
       const savedProof = store.getMeta("proof_cache") || {};
       const checkpointProof = store.getMeta("checkpoint_proof") || null;
 
@@ -521,7 +523,7 @@ const server = http.createServer(async (req, res) => {
         readOnlyProbe: savedProof.readOnlyProbe || null,
         permissionsIntrospection: savedProof.permissionsIntrospection || null,
         checkpointProof,
-        recentTelemetry: (latestRun?.telemetry || []).slice(0, 20),
+        recentTelemetry: combinedTelemetry.slice(0, 20),
       });
     }
 
