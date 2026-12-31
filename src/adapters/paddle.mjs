@@ -229,20 +229,16 @@ export class PaddleAdapter extends BillingAdapter {
   }
 
   /**
-   * Calls Paddle's API root or auth introspection endpoint to inspect granted permissions.
-   * Paddle returns `caller.permissions` on root/error/introspection responses for scoped keys.
+   * Calls Paddle's API root (`GET /`) to inspect live granted permissions (`data.caller.permissions`).
    */
   async introspectPermissions() {
-    // Check both `/` (API root caller metadata) and `/transactions?per_page=1`
     const [rootResp, txProbe] = await Promise.all([
       this._request("/"),
       this._request("/transactions?per_page=1&include=address"),
     ]);
 
-    const permissions =
-      rootResp.data?.caller?.permissions ||
-      rootResp.data?.data?.permissions ||
-      null;
+    const caller = rootResp.data?.data?.caller || rootResp.data?.caller || null;
+    const permissions = caller?.permissions || rootResp.data?.data?.permissions || null;
 
     const writePermissions = Array.isArray(permissions)
       ? permissions.filter((p) => String(p).endsWith(".write"))
@@ -253,6 +249,8 @@ export class PaddleAdapter extends BillingAdapter {
       status: rootResp.status,
       latencyMs: rootResp.latencyMs,
       requestId: rootResp.requestId || txProbe.requestId,
+      environment: rootResp.data?.data?.api?.environment || "sandbox",
+      callerAccount: caller?.account || null,
       permissions,
       writePermissions,
       isStrictlyReadOnly: Array.isArray(permissions) ? writePermissions.length === 0 : null,
@@ -267,28 +265,70 @@ export class PaddleAdapter extends BillingAdapter {
   }
 
   /**
-   * Live security proof: attempts a mutation (POST /adjustments) through the
-   * read-only Sprites gateway connector and verifies Paddle rejects it with HTTP 403.
+   * Live security proof: verifies GET read succeeds (200) while write mutations
+   * (POST /customers and, when a real transaction exists, POST /adjustments refund)
+   * are strictly rejected by Paddle with HTTP 403 Forbidden.
    */
-  async probeBlockedWrite() {
-    const [readResp, writeResp] = await Promise.all([
-      this._request("/transactions?per_page=1"),
-      this._request("/adjustments", {
+  async probeBlockedWrite({ realTransactionId = null } = {}) {
+    const probes = [
+      this._request("/transactions?per_page=1&include=address"),
+      this._request("/customers", {
         method: "POST",
         body: {
-          action: "refund",
-          transaction_id: "txn_01pesutreadonlyprobe000000",
-          reason: "Pesut automated read-only boundary proof (expected 403 Forbidden)",
-          type: "full",
+          email: "readonly-probe@pesut.test",
+          name: "Pesut Read-Only Security Probe",
         },
       }),
-    ]);
+    ];
+
+    if (realTransactionId) {
+      probes.push(
+        this._request("/adjustments", {
+          method: "POST",
+          body: {
+            action: "refund",
+            transaction_id: realTransactionId,
+            reason: "Pesut automated read-only boundary proof (expected 403 Forbidden)",
+            type: "full",
+          },
+        })
+      );
+    }
+
+    const [readResp, customerWriteResp, refundWriteResp] = await Promise.all(probes);
+    const primaryWrite = refundWriteResp || customerWriteResp;
+    const primaryEndpoint = refundWriteResp ? "/adjustments" : "/customers";
+
+    const checks = [
+      {
+        method: "POST",
+        endpoint: "/customers",
+        status: customerWriteResp.status,
+        blocked: customerWriteResp.status === 403,
+        errorCode: customerWriteResp.data?.error?.code || null,
+        errorDetail: customerWriteResp.data?.error?.detail || null,
+        latencyMs: customerWriteResp.latencyMs,
+        requestId: customerWriteResp.requestId,
+      },
+    ];
+    if (refundWriteResp) {
+      checks.push({
+        method: "POST",
+        endpoint: "/adjustments",
+        status: refundWriteResp.status,
+        blocked: refundWriteResp.status === 403,
+        errorCode: refundWriteResp.data?.error?.code || null,
+        errorDetail: refundWriteResp.data?.error?.detail || null,
+        latencyMs: refundWriteResp.latencyMs,
+        requestId: refundWriteResp.requestId,
+      });
+    }
 
     return {
       verifiedAt: new Date().toISOString(),
       readCheck: {
         method: "GET",
-        endpoint: "/transactions?per_page=1",
+        endpoint: "/transactions?per_page=1&include=address",
         status: readResp.status,
         ok: readResp.ok,
         latencyMs: readResp.latencyMs,
@@ -296,15 +336,16 @@ export class PaddleAdapter extends BillingAdapter {
       },
       writeBlockCheck: {
         method: "POST",
-        endpoint: "/adjustments",
-        status: writeResp.status,
-        blocked: writeResp.status === 403,
-        errorCode: writeResp.data?.error?.code || null,
-        errorDetail: writeResp.data?.error?.detail || null,
-        latencyMs: writeResp.latencyMs,
-        requestId: writeResp.requestId,
+        endpoint: primaryEndpoint,
+        status: primaryWrite.status,
+        blocked: primaryWrite.status === 403,
+        errorCode: primaryWrite.data?.error?.code || null,
+        errorDetail: primaryWrite.data?.error?.detail || null,
+        latencyMs: primaryWrite.latencyMs,
+        requestId: primaryWrite.requestId,
       },
-      passed: readResp.status === 200 && writeResp.status === 403,
+      writeChecks: checks,
+      passed: readResp.status === 200 && checks.every((c) => c.blocked),
     };
   }
 }

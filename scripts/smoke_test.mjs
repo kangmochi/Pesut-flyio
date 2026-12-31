@@ -46,8 +46,8 @@ async function main() {
 
     const probe = await paddle.probeBlockedWrite();
     console.log(`[4] Paddle Read-Only Proof: ${probe.passed ? "PASS" : "FAIL"}`);
-    console.log(`    GET  /transactions -> HTTP ${probe.readCheck.status} (${probe.readCheck.latencyMs}ms, req=${probe.readCheck.requestId})`);
-    console.log(`    POST /adjustments  -> HTTP ${probe.writeBlockCheck.status} (${probe.writeBlockCheck.errorCode || "blocked"}, ${probe.writeBlockCheck.latencyMs}ms)`);
+    console.log(`    GET  ${probe.readCheck.endpoint} -> HTTP ${probe.readCheck.status} (${probe.readCheck.latencyMs}ms, req=${probe.readCheck.requestId})`);
+    console.log(`    POST ${probe.writeBlockCheck.endpoint} -> HTTP ${probe.writeBlockCheck.status} (${probe.writeBlockCheck.errorCode || "blocked"}: ${probe.writeBlockCheck.errorDetail || ""}, ${probe.writeBlockCheck.latencyMs}ms)`);
     if (!probe.passed) process.exitCode = 1;
   } else {
     console.log(`[3-4] SKIPPED Paddle tests (connector URL not discovered).`);

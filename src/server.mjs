@@ -345,9 +345,11 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 503, { error: "Paddle Sprites Custom API connector not configured." });
       }
 
+      const latestRun = store.getLatestRun();
+      const realTransactionId = latestRun?.taxByCountry?.[0]?.transactionIds?.[0] || null;
       const [permissionsIntrospection, readOnlyProbe] = await Promise.all([
         paddle.introspectPermissions(),
-        paddle.probeBlockedWrite(),
+        paddle.probeBlockedWrite({ realTransactionId }),
       ]);
 
       const cached = store.getMeta("proof_cache") || {};
