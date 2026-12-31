@@ -26,10 +26,10 @@ export async function discoverConnectors() {
     errors: [],
   };
 
-  // 1. Try `sprite-env connectors list --json` inside Fly.io Sprite
+  // 1. Try `sprite-env connectors list` inside Fly.io Sprite (outputs JSON natively)
   if (!result.paddle.url || !result.box.url) {
     try {
-      const { stdout } = await execFileAsync("sprite-env", ["connectors", "list", "--json"], {
+      const { stdout } = await execFileAsync("sprite-env", ["connectors", "list"], {
         timeout: 4000,
       });
       const parsed = parseConnectorCliOutput(stdout);
@@ -70,7 +70,7 @@ export async function discoverConnectors() {
       });
       if (res.ok) {
         const json = await res.json();
-        const items = Array.isArray(json) ? json : json.connectors || json.data || [];
+        const items = Array.isArray(json) ? json : json.connections || json.connectors || json.data || [];
         result.gatewayRawList = items;
         applyDiscovered(result, items, "http:gateway/list");
       }
@@ -90,28 +90,38 @@ async function tryCliFind(query) {
     const text = stdout.trim();
     if (!text) return null;
 
-    // Try JSON output first
+    // Parse JSON output from `sprite-env connectors find`
     try {
       const parsed = JSON.parse(text);
-      const item = Array.isArray(parsed) ? parsed[0] : parsed;
-      if (item?.url || item?.gateway_url || item?.endpoint) {
-        return {
-          url: item.url || item.gateway_url || item.endpoint,
-          id: item.id || item.connector_id || null,
-        };
+      const list = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed.connections)
+          ? parsed.connections
+          : [parsed];
+      for (const item of list) {
+        const gw = item?.gateway_base_url || item?.gateway_url;
+        if (gw && isGatewayUrl(gw)) {
+          return { url: gw, id: item.id || item.connector_id || extractIdFromUrl(gw) };
+        }
       }
+      return null;
     } catch {
-      // Fall through to line/regex parsing
+      // Fall through to gateway-only regex
     }
 
-    const urlMatch = text.match(/https?:\/\/[^\s"'<>]+/i);
-    if (urlMatch) {
-      return { url: urlMatch[0], id: extractIdFromUrl(urlMatch[0]) };
+    const gwMatch = text.match(/https?:\/\/sprite\.internal\/[^\s"'<>]+/i);
+    if (gwMatch) {
+      return { url: gwMatch[0], id: extractIdFromUrl(gwMatch[0]) };
     }
     return null;
   } catch {
     return null;
   }
+}
+
+function isGatewayUrl(url) {
+  const s = String(url || "").toLowerCase();
+  return s.includes("sprite.internal") || s.includes("/v1/gateway/");
 }
 
 function parseConnectorCliOutput(stdout) {
