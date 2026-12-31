@@ -3,226 +3,127 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Pesut /proof — Zero-Secret & Read-Only Security Verification</title>
+  <title>Pesut /proof — Zero-Secret &amp; Read-Only Verification</title>
+  <meta name="description" content="Live zero-secret Sprite audit, Paddle caller.permissions introspection, HTTP 403 write-block proof, and Sprite checkpoint restore benchmarks." />
   <link rel="icon" type="image/jpeg" href="/pesut-logo.jpg" />
-  <script src="https://cdn.tailwindcss.com"></script>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          colors: {
-            indigoDeep: "#23284F",
-            indigoMid: "#403D6E",
-            plumMuted: "#826897",
-            roseDust: "#D8A29E",
-            peachGold: "#F4C99E",
-          },
-          fontFamily: {
-            sans: ["Inter", "system-ui", "sans-serif"],
-            mono: ["JetBrains Mono", "monospace"],
-          },
-        },
-      },
-    };
-  </script>
-  <style>
-    body {
-      background: linear-gradient(180deg, #23284F 0%, #1B1F3F 100%);
-      color: #F6F3F9;
-      min-height: 100vh;
-    }
-    .indigo-gradient-bar {
-      background: linear-gradient(90deg, #23284F 0%, #403D6E 25%, #826897 50%, #D8A29E 75%, #F4C99E 100%);
-    }
-    .indigo-hatch {
-      background-image: repeating-linear-gradient(-45deg, rgba(244, 201, 158, 0.08) 0px, rgba(244, 201, 158, 0.08) 2px, transparent 2px, transparent 11px);
-    }
-    .glass-panel {
-      background: rgba(46, 49, 93, 0.72);
-      border: 1px solid rgba(130, 104, 151, 0.35);
-      backdrop-filter: blur(10px);
-    }
-  </style>
+  <!-- SIL Open Font License: Gloock, Crimson Pro, Work Sans, IBM Plex Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,400;1,400;1,500&family=Gloock&family=IBM+Plex+Mono:wght@400;500;600&family=Work+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
 </head>
-<body class="font-sans antialiased">
-  <div class="indigo-gradient-bar h-1.5 w-full"></div>
+<body data-page="proof">
+  <div class="indigo-bar" aria-hidden="true"></div>
+  <div class="lightfield" aria-hidden="true">
+    <div class="blob b1"></div>
+    <div class="blob b2"></div>
+    <div class="blob b3"></div>
+    <div class="blob b4"></div>
+  </div>
+  <div class="hatchfield" aria-hidden="true"></div>
+  <div class="gridfield" aria-hidden="true"></div>
+  <div class="grainfield" aria-hidden="true"></div>
 
-  <header class="border-b border-plumMuted/30 bg-indigoDeep/85 backdrop-blur sticky top-0 z-30">
-    <div class="max-w-5xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-4">
-      <div class="flex items-center gap-3">
-        <div class="w-10 h-10 rounded-full p-0.5 bg-gradient-to-tr from-plumMuted via-roseDust to-peachGold">
-          <img src="/pesut-logo.jpg" alt="Pesut Logo" class="w-full h-full rounded-full object-cover bg-white" />
-        </div>
-        <div>
-          <h1 class="text-base font-bold text-white">Pesut <span class="font-mono text-peachGold">/proof</span></h1>
-          <p class="text-xs text-roseDust/85">Live Zero-Secret, Read-Only Enforcement &amp; Connector Benchmarks</p>
-        </div>
-      </div>
-      <div class="flex items-center gap-2.5 text-sm">
-        <a href="/" class="px-3 py-1.5 rounded-lg text-roseDust hover:text-white hover:bg-indigoMid/50 transition">← Agent Console</a>
-        <button id="btnProbe" onclick="runReadOnlyProbe()" class="px-4 py-1.5 rounded-lg font-semibold text-indigoDeep bg-gradient-to-r from-roseDust to-peachGold hover:brightness-105 transition cursor-pointer">
-          Test Read-Only Boundary (403)
-        </button>
-      </div>
-    </div>
+  <header class="nav-shell">
+    <nav class="capsule glass-edge" aria-label="Primary Navigation">
+      <a class="nav-brand" href="/">
+        <img src="/pesut-logo.jpg" alt="Pesut emblem" class="nav-logo" />
+        <span class="nav-mark">PESUT<b>/PROOF</b></span>
+      </a>
+      <a class="lnk" href="/">Agent Console</a>
+      <a class="lnk active" href="/proof">/proof</a>
+      <button id="btnProbe" class="nav-cta" onclick="runReadOnlyProbe()">Test Read-Only Boundary (403)</button>
+    </nav>
   </header>
 
-  <main class="max-w-5xl mx-auto px-4 sm:px-6 py-7 space-y-6">
-    <!-- 1. Live Read-Only Security Proof -->
-    <section class="glass-panel indigo-hatch rounded-2xl p-5 space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 class="text-base font-semibold text-white">1. Live Read-Only Boundary Proof (Paddle Sandbox via Fly.io Custom API)</h2>
-          <p class="text-xs text-white/70">Proves live that Pesut can read billing data (HTTP 200) while any refund/write mutation is rejected with HTTP 403 Forbidden.</p>
+  <main style="padding-top: 96px">
+    <section class="band" style="padding-top: 48px">
+      <div class="wrap">
+        <div class="rail reveal">
+          <span class="ix">01</span>
+          <span>SECURITY PROOF — READ-ONLY BOUNDARY</span>
+          <span>LIVE PADDLE SERVER INTROSPECTION</span>
         </div>
-        <span id="readOnlyStatus" class="px-3 py-1 rounded-full text-xs font-mono bg-indigoDeep border border-plumMuted/40 text-peachGold">Not tested yet</span>
-      </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono">
-        <div class="rounded-xl bg-indigoDeep/80 border border-plumMuted/35 p-4 space-y-1.5">
-          <div class="text-peachGold font-semibold">GET /transactions?per_page=1</div>
-          <div id="probeReadResult" class="text-white/80">Click "Test Read-Only Boundary (403)" to run live.</div>
+        <div class="sec-head reveal" data-n="01">
+          <h2>Don't trust the agent.<br />Verify the <em>boundary</em>.</h2>
+          <p>
+            Every security claim on this page executes live through Fly.io's Sprites Gateway: read calls succeed (<code>200 OK</code>), write/refund mutations are denied by Paddle (<code>403 Forbidden</code>), and zero API keys exist inside the Sprite.
+          </p>
         </div>
-        <div class="rounded-xl bg-indigoDeep/80 border border-roseDust/40 p-4 space-y-1.5">
-          <div class="text-roseDust font-semibold">POST /adjustments (Simulated Refund Mutation)</div>
-          <div id="probeWriteResult" class="text-white/80">Expected: HTTP 403 Forbidden (zero write scopes).</div>
+
+        <!-- 1. Read-Only Boundary Card -->
+        <div class="glass glass-edge glass-hatch proof-box tiltable reveal" style="margin-bottom: 24px">
+          <div class="finding-foot">
+            <div>
+              <div class="card-kicker" style="color:var(--indigo-100)">Live Read-Only Enforcement</div>
+              <h3 style="font-size:24px">GET 200 vs POST Write / Refund 403</h3>
+            </div>
+            <span id="readOnlyStatus" class="badge escalate">Loading…</span>
+          </div>
+
+          <div class="proof-grid">
+            <div class="code-strip">
+              <div style="color:var(--indigo-100);margin-bottom:6px">GET /transactions?per_page=1&amp;include=address</div>
+              <div id="probeReadResult">Pending live probe…</div>
+            </div>
+            <div class="code-strip">
+              <div style="color:var(--indigo-75);margin-bottom:6px">POST /customers &amp; POST /adjustments (Refund)</div>
+              <div id="probeWriteResult">Pending live probe…</div>
+            </div>
+          </div>
+
+          <div class="code-strip">
+            <div style="color:var(--indigo-75);margin-bottom:6px">Paddle Server-Side Permission Introspection (<code>GET / → data.caller.permissions</code>)</div>
+            <div id="callerPermsBox">Pending live probe…</div>
+          </div>
         </div>
-      </div>
 
-      <div class="rounded-xl bg-[#161933] border border-plumMuted/30 p-4 text-xs font-mono space-y-1.5">
-        <div class="text-roseDust">Paddle Server-Side Permission Introspection (<code>caller.permissions</code>):</div>
-        <div id="callerPermsBox" class="text-white/85 break-all">Pending live probe…</div>
-      </div>
-    </section>
+        <!-- 2 & 3. Zero-Secret Audit + Connector Benchmarks -->
+        <div class="proof-grid reveal" style="margin-bottom: 24px">
+          <div class="glass glass-edge proof-box">
+            <div class="finding-foot">
+              <h3 style="font-size:22px">Zero-Secret Sprite Audit</h3>
+              <span id="zeroSecretBadge" class="badge escalate">—</span>
+            </div>
+            <div id="zeroSecretDetails" class="code-strip"></div>
+          </div>
 
-    <!-- 2. Zero-Secret Audit + Connector Benchmarks -->
-    <section class="grid grid-cols-1 md:grid-cols-2 gap-5">
-      <div class="glass-panel rounded-2xl p-5 space-y-3">
-        <div class="flex items-center justify-between">
-          <h2 class="text-sm font-semibold text-white">2. Zero-Secret Sprite Audit</h2>
-          <span id="zeroSecretBadge" class="px-2.5 py-0.5 rounded-full text-xs font-mono bg-indigoDeep text-peachGold border border-peachGold/40">—</span>
+          <div class="glass glass-edge proof-box">
+            <h3 style="font-size:22px">Connector Latency &amp; Reliability</h3>
+            <div id="latencyDetails" style="display:grid;gap:10px"></div>
+          </div>
         </div>
-        <div id="zeroSecretDetails" class="text-xs font-mono text-white/80 space-y-1.5"></div>
-      </div>
 
-      <div class="glass-panel rounded-2xl p-5 space-y-3">
-        <h2 class="text-sm font-semibold text-white">3. Connector Latency &amp; Reliability</h2>
-        <div id="latencyDetails" class="text-xs font-mono text-white/80 space-y-2"></div>
-      </div>
-    </section>
+        <!-- 4 & 5. Sprite Checkpoint + Gateway Telemetry -->
+        <div class="proof-grid reveal">
+          <div class="glass glass-edge proof-box">
+            <h3 style="font-size:22px">Sprite Checkpoint / Restore</h3>
+            <div id="checkpointBox" class="code-strip">Waiting for checkpoint verification…</div>
+          </div>
 
-    <!-- 4. Sprite Checkpoint/Restore + Live Telemetry -->
-    <section class="grid grid-cols-1 md:grid-cols-2 gap-5">
-      <div class="glass-panel rounded-2xl p-5 space-y-2.5">
-        <h2 class="text-sm font-semibold text-white">4. Fly.io Sprite Checkpoint / Restore Proof</h2>
-        <div id="checkpointBox" class="text-xs font-mono text-white/75">
-          Run checkpoint verification via <code>fly sprites checkpoint create</code> &amp; <code>restore</code> to record duration here.
+          <div class="glass glass-edge proof-box">
+            <h3 style="font-size:22px">Recent Gateway Telemetry</h3>
+            <div id="telemetryList" class="telemetry-list"></div>
+          </div>
         </div>
-      </div>
-
-      <div class="glass-panel rounded-2xl p-5 space-y-2.5">
-        <h2 class="text-sm font-semibold text-white">5. Recent Gateway Telemetry (Real Request IDs)</h2>
-        <div id="telemetryList" class="text-[11px] font-mono text-white/80 space-y-1 max-h-56 overflow-auto"></div>
       </div>
     </section>
   </main>
 
-  <script>
-    function esc(s) {
-      return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    }
+  <footer class="site-footer">
+    <div class="wrap footer-row">
+      <div>
+        <strong style="color:var(--fg)">PESUT</strong> — Zero-Secret Read-Only Security &amp; Benchmark Proof · Fly.io Hack-mas 2026
+      </div>
+      <div class="footer-links">
+        <a href="/">Agent Console</a>
+        <a href="/proof">/proof</a>
+        <a href="https://github.com/kangmochi/Pesut-flyio" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
 
-    async function loadProof() {
-      const res = await fetch("/api/proof");
-      const data = await res.json();
-      renderProof(data);
-    }
-
-    function renderProof(data) {
-      // Zero secret
-      const z = data.zeroSecretAudit;
-      document.getElementById("zeroSecretBadge").textContent = z.passed ? "PASS · 0 SECRETS" : "FAIL";
-      document.getElementById("zeroSecretDetails").innerHTML = `
-        <div>Environment vars scanned: <span class="text-peachGold">${z.envVarsChecked}</span> (hits: ${z.envSecretHits.length})</div>
-        <div>Source files scanned: <span class="text-peachGold">${z.filesScanned}</span> (hits: ${z.fileSecretHits.length})</div>
-        <div>Paddle Gateway: <span class="text-white">${esc(data.connectors.paddle.gatewayHost || "not discovered")}</span></div>
-        <div>Box Gateway: <span class="text-white">${esc(data.connectors.box.gatewayHost || "not discovered")}</span></div>
-      `;
-
-      // Latency
-      const l = data.latencyBenchmarks;
-      document.getElementById("latencyDetails").innerHTML = `
-        <div class="p-2.5 rounded-lg bg-indigoDeep/70 border border-plumMuted/30">
-          <div class="text-peachGold">Paddle Custom API Connector</div>
-          <div>Calls: ${l.paddle.count} · Success: ${l.paddle.successRatePct ?? "—"}% · p50: ${l.paddle.p50Ms ?? "—"}ms · p95: ${l.paddle.p95Ms ?? "—"}ms</div>
-        </div>
-        <div class="p-2.5 rounded-lg bg-indigoDeep/70 border border-plumMuted/30">
-          <div class="text-roseDust">Box OAuth Connector</div>
-          <div>Calls: ${l.box.count} · Success: ${l.box.successRatePct ?? "—"}% · p50: ${l.box.p50Ms ?? "—"}ms · p95: ${l.box.p95Ms ?? "—"}ms</div>
-        </div>
-      `;
-
-      // Read-only probe
-      if (data.readOnlyProbe) renderProbe(data.readOnlyProbe, data.permissionsIntrospection);
-
-      // Checkpoint
-      if (data.checkpointProof) {
-        const c = data.checkpointProof;
-        document.getElementById("checkpointBox").innerHTML = `
-          <div class="text-peachGold font-semibold">${c.passed ? "PASS · VERIFIED ROLLBACK" : "FAIL"}</div>
-          <div>Checkpoint ID: ${esc(c.checkpointId)}</div>
-          <div>Marker before: ${esc(c.markerBefore)} → mutated: ${esc(c.markerMutated)} → restored: ${esc(c.markerAfterRestore)}</div>
-          <div>Restore duration: ${c.restoreDurationMs}ms (${esc(c.verifiedAt)})</div>
-        `;
-      }
-
-      // Telemetry
-      const tList = data.recentTelemetry || [];
-      document.getElementById("telemetryList").innerHTML = tList.length
-        ? tList.map((t) => `<div class="px-2 py-1 rounded bg-indigoDeep/60 flex justify-between gap-2"><span class="truncate">${esc(t.method)} ${esc(t.endpoint)}</span><span class="shrink-0 text-peachGold">${t.status} · ${t.latencyMs}ms ${t.requestId ? `· ${esc(t.requestId.slice(0, 12))}` : ""}</span></div>`).join("")
-        : `<div class="text-white/55">No gateway calls recorded yet. Run a live audit first.</div>`;
-    }
-
-    function renderProbe(probe, perm) {
-      const badge = document.getElementById("readOnlyStatus");
-      badge.textContent = probe.passed ? "PASS · 200 READ / 403 WRITE BLOCKED" : "CHECK FAILED";
-      document.getElementById("probeReadResult").innerHTML =
-        `Status: <span class="text-peachGold">HTTP ${probe.readCheck.status}</span> · ${probe.readCheck.latencyMs}ms<br/>Request ID: ${esc(probe.readCheck.requestId || "n/a")}`;
-      const writeChecks = Array.isArray(probe.writeChecks) && probe.writeChecks.length
-        ? probe.writeChecks
-        : [probe.writeBlockCheck];
-      document.getElementById("probeWriteResult").innerHTML = writeChecks
-        .map((c) => `<div><strong>${esc(c.method)} ${esc(c.endpoint)}</strong> → <span class="text-roseDust">HTTP ${c.status}</span> (${esc(c.errorCode || "forbidden")}: ${esc(c.errorDetail || "denied")}) · ${c.latencyMs}ms</div>`)
-        .join("");
-
-      if (perm) {
-        const list = Array.isArray(perm.permissions) && perm.permissions.length
-          ? perm.permissions.join(", ")
-          : `Read probe HTTP ${perm.readProbe?.status} (write permissions detected: ${perm.writePermissions?.length ?? 0})`;
-        document.getElementById("callerPermsBox").textContent = list;
-      }
-    }
-
-    async function runReadOnlyProbe() {
-      const btn = document.getElementById("btnProbe");
-      btn.disabled = true;
-      btn.textContent = "Probing Live…";
-      try {
-        const res = await fetch("/api/proof/read-only", { method: "POST" });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Probe failed");
-        renderProbe(data.readOnlyProbe, data.permissionsIntrospection);
-        await loadProof();
-      } catch (err) {
-        document.getElementById("readOnlyStatus").textContent = `ERROR: ${err.message}`;
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "Test Read-Only Boundary (403)";
-      }
-    }
-
-    loadProof();
-  </script>
+  <script src="/app.js"></script>
 </body>
 </html>

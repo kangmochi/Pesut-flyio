@@ -146,12 +146,18 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // Static pages & logo
+    // Static pages, assets & logo
     if (method === "GET" && (pathname === "/" || pathname === "/index.html")) {
       return sendFile(res, path.join(PUBLIC_DIR, "index.html"), "text/html; charset=utf-8");
     }
     if (method === "GET" && (pathname === "/proof" || pathname === "/proof.html")) {
       return sendFile(res, path.join(PUBLIC_DIR, "proof.html"), "text/html; charset=utf-8");
+    }
+    if (method === "GET" && pathname === "/styles.css") {
+      return sendFile(res, path.join(PUBLIC_DIR, "styles.css"), "text/css; charset=utf-8");
+    }
+    if (method === "GET" && pathname === "/app.js") {
+      return sendFile(res, path.join(PUBLIC_DIR, "app.js"), "application/javascript; charset=utf-8");
     }
     if (method === "GET" && pathname === "/pesut-logo.jpg") {
       return sendFile(res, path.join(PUBLIC_DIR, "pesut-logo.jpg"), "image/jpeg");
