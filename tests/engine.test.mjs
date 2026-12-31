@@ -4,10 +4,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { runPesutAudit } from "../src/agent/engine.mjs";
+import { runPesutAudit, isValidRunSchema } from "../src/agent/engine.mjs";
 import { buildEvidencePack } from "../src/agent/pack.mjs";
 import { AgentStore } from "../src/agent/store.mjs";
 import { runZeroSecretAudit, summarizeLatency } from "../src/agent/proof.mjs";
+import { PaddleAdapter } from "../src/adapters/paddle.mjs";
+import { BoxClient } from "../src/box/client.mjs";
 
 const SAMPLE_POLICY = {
   currency: "USD",
@@ -175,7 +177,7 @@ test("Persistent Learning: approving Eve exception auto-suppresses on next run",
 });
 
 test("Zero-Secret Audit passes on Pesut source repository including public/", () => {
-  const sec = runZeroSecretAudit(process.cwd());
+  const sec = runZeroSecretAudit(process.cwd(), { NODE_ENV: "test", PORT: "8080" });
   assert.equal(sec.passed, true, `Unexpected secret hits: ${JSON.stringify(sec)}`);
   assert.ok(sec.filesScanned >= 18, `Expected public/ files included in scan, got ${sec.filesScanned}`);
 });
@@ -229,4 +231,301 @@ test("Accounting invariant with discounts & CSV formula injection neutralization
   run.findings[0].title = "=CMD|' /C calc'!A0";
   const csv = buildEvidencePack(run).find((f) => f.fileName === "findings.csv").content;
   assert.ok(csv.includes("'=CMD|"), "Expected CSV formula cell to be neutralized with leading apostrophe");
+  assert.ok(!csv.includes("_usd"), "CSV headers must be currency-neutral (F-03)");
+});
+
+test("F-01: Stale pre-v2 run fails schema validation and blocks pack generation", () => {
+  const staleRun = {
+    runId: "run_old",
+    summary: { totalGrossCents: 35359, totalTaxCents: 3251, totalNetEarningsCents: 29176 },
+    taxByCountry: [{ countryCode: "DE", discountCents: 4160 }],
+    findings: [],
+  };
+  assert.equal(isValidRunSchema(staleRun), false);
+  assert.throws(() => buildEvidencePack(staleRun), /stale or incomplete/i);
+});
+
+test("F-02: Paddle adjusted_totals, credit, and grand_total are preserved (no overstated earnings)", async () => {
+  const adapter = new PaddleAdapter({ gatewayBaseUrl: "http://mock.local" });
+  adapter._request = async (p) => {
+    if (p.startsWith("/transactions")) {
+      return {
+        ok: true,
+        status: 200,
+        latencyMs: 5,
+        requestId: "req_adj",
+        data: {
+          data: [
+            {
+              id: "txn_paddle_doc_example",
+              customer_id: "ctm_1",
+              status: "completed",
+              currency_code: "USD",
+              address: { country_code: "US" },
+              details: {
+                totals: {
+                  subtotal: "43549",
+                  discount: "0",
+                  tax: "0",
+                  total: "43549",
+                  credit: "30982",
+                  grand_total: "12567",
+                  fee: "5776",
+                  earnings: "37773",
+                  currency_code: "USD",
+                },
+                adjusted_totals: {
+                  subtotal: "10892",
+                  tax: "0",
+                  total: "10892",
+                  fee: "1444",
+                  earnings: "9448",
+                  currency_code: "USD",
+                },
+              },
+            },
+          ],
+          meta: { pagination: { has_more: false } },
+        },
+      };
+    }
+    return { ok: true, status: 200, latencyMs: 5, requestId: "req_ok", data: { data: [], meta: { pagination: { has_more: false } } } };
+  };
+
+  const snap = await adapter.fetchSnapshot();
+  assert.equal(snap.completedTransactions[0].hasAdjustments, true);
+  assert.equal(snap.completedTransactions[0].originalTotals.grandTotalCents, 12567);
+  assert.equal(snap.completedTransactions[0].originalTotals.creditCents, 30982);
+
+  const run = runPesutAudit({
+    snapshot: snap,
+    policy: SAMPLE_POLICY,
+    policyMeta: { fileName: "pricing-policy.json", sha256: "abc123" },
+    now: new Date("2026-12-31T00:00:00Z"),
+  });
+  assert.equal(run.summary.adjustedTransactionsCount, 1);
+  assert.equal(run.summary.totalBilledCents, 10892);
+  assert.equal(run.summary.totalNetEarningsCents, 9448);
+});
+
+test("F-03: Mixed USD and EUR transactions in same country are never summed", () => {
+  const mixedSnap = {
+    ...SAMPLE_SNAPSHOT,
+    subscriptions: [],
+    completedTransactions: [
+      { id: "txn_usd", countryCode: "US", currencyCode: "USD", subtotalCents: 10000, discountCents: 0, taxCents: 0, totalCents: 10000, feeCents: 500, earningsCents: 9500 },
+      { id: "txn_eur", countryCode: "US", currencyCode: "EUR", subtotalCents: 20000, discountCents: 0, taxCents: 0, totalCents: 20000, feeCents: 1000, earningsCents: 19000 },
+    ],
+  };
+  const run = runPesutAudit({
+    snapshot: mixedSnap,
+    policy: SAMPLE_POLICY,
+    policyMeta: { fileName: "pricing-policy.json", sha256: "abc123" },
+    now: new Date("2026-12-31T00:00:00Z"),
+  });
+  assert.equal(run.summary.mixedCurrencies, true);
+  assert.equal(run.summary.currency, "MIXED");
+  assert.equal(run.taxByCountry.length, 2);
+  const usdBucket = run.summary.byCurrency.find((b) => b.currencyCode === "USD");
+  const eurBucket = run.summary.byCurrency.find((b) => b.currencyCode === "EUR");
+  assert.equal(usdBucket.totalGrossCents, 10000);
+  assert.equal(eurBucket.totalGrossCents, 20000);
+});
+
+test("F-04: Annual interval, multi-quantity, and flat_per_seat discounts normalize monthly accurately", async () => {
+  const adapter = new PaddleAdapter({ gatewayBaseUrl: "http://mock.local" });
+  adapter._request = async (p) => {
+    if (p.startsWith("/customers")) {
+      return {
+        ok: true, status: 200, latencyMs: 1, requestId: "r1",
+        data: {
+          data: [
+            { id: "ctm_ann", email: "ann@demo.test", name: "Ann" },
+            { id: "ctm_qty", email: "qty@demo.test", name: "Qty" },
+            { id: "ctm_seat", email: "seat@demo.test", name: "Seat" },
+          ],
+          meta: { pagination: { has_more: false } },
+        },
+      };
+    }
+    if (p.startsWith("/discounts")) {
+      return {
+        ok: true, status: 200, latencyMs: 1, requestId: "r2",
+        data: {
+          data: [{ id: "dsc_seat5", code: "PROMO50_2025", type: "flat_per_seat", amount: "500", status: "active" }],
+          meta: { pagination: { has_more: false } },
+        },
+      };
+    }
+    if (p.startsWith("/subscriptions")) {
+      return {
+        ok: true, status: 200, latencyMs: 1, requestId: "r3",
+        data: {
+          data: [
+            // 2 active $1,200/yr Pro Annual -> $100/mo exposure, planKey=pro_annual (NO false price drift)
+            {
+              id: "sub_ann_1", customer_id: "ctm_ann", status: "active", currency_code: "USD",
+              billing_cycle: { interval: "year", frequency: 1 },
+              items: [{ quantity: 1, price: { id: "pri_pro_yr", name: "Pro Annual", unit_price: { amount: "120000" }, billing_cycle: { interval: "year", frequency: 1 } } }],
+            },
+            {
+              id: "sub_ann_2", customer_id: "ctm_ann", status: "active", currency_code: "USD",
+              billing_cycle: { interval: "year", frequency: 1 },
+              items: [{ quantity: 1, price: { id: "pri_pro_yr", name: "Pro Annual", unit_price: { amount: "120000" }, billing_cycle: { interval: "year", frequency: 1 } } }],
+            },
+            // 2 active monthly $49 qty 3 -> 3 x $49 = $147/mo exposure
+            {
+              id: "sub_qty_1", customer_id: "ctm_qty", status: "active", currency_code: "USD",
+              billing_cycle: { interval: "month", frequency: 1 },
+              items: [{ quantity: 3, price: { id: "pri_pro_m", name: "Pro Monthly", unit_price: { amount: "4900" }, billing_cycle: { interval: "month", frequency: 1 } } }],
+            },
+            {
+              id: "sub_qty_2", customer_id: "ctm_qty", status: "active", currency_code: "USD",
+              billing_cycle: { interval: "month", frequency: 1 },
+              items: [{ quantity: 3, price: { id: "pri_pro_m", name: "Pro Monthly", unit_price: { amount: "4900" }, billing_cycle: { interval: "month", frequency: 1 } } }],
+            },
+            // 4-seat monthly sub with expired flat_per_seat $5 discount -> $20/mo exposure
+            {
+              id: "sub_seat_1", customer_id: "ctm_seat", status: "active", currency_code: "USD",
+              billing_cycle: { interval: "month", frequency: 1 },
+              discount: { id: "dsc_seat5" },
+              items: [{ quantity: 4, price: { id: "pri_pro_m", name: "Pro Monthly", unit_price: { amount: "4900" }, billing_cycle: { interval: "month", frequency: 1 } } }],
+            },
+          ],
+          meta: { pagination: { has_more: false } },
+        },
+      };
+    }
+    return { ok: true, status: 200, latencyMs: 1, requestId: "r4", data: { data: [], meta: { pagination: { has_more: false } } } };
+  };
+
+  const snap = await adapter.fetchSnapshot();
+  assert.equal(snap.subscriptions[0].items[0].planKey, "pro_annual");
+
+  const run = runPesutAudit({
+    snapshot: snap,
+    policy: SAMPLE_POLICY,
+    policyMeta: { fileName: "pricing-policy.json", sha256: "abc123" },
+    now: new Date("2026-12-31T00:00:00Z"),
+  });
+
+  const annDup = run.findings.find((f) => f.customerEmail === "ann@demo.test" && f.ruleId === "RULE_DUP_SUB");
+  const annDrift = run.findings.find((f) => f.customerEmail === "ann@demo.test" && f.ruleId === "RULE_PRICE_DRIFT");
+  const qtyDup = run.findings.find((f) => f.customerEmail === "qty@demo.test" && f.ruleId === "RULE_DUP_SUB");
+  const seatDisc = run.findings.find((f) => f.customerEmail === "seat@demo.test" && f.ruleId === "RULE_STUCK_DISCOUNT");
+
+  assert.equal(annDup.monthlyExposureCents, 10000);
+  assert.equal(annDrift, undefined);
+  assert.equal(qtyDup.monthlyExposureCents, 14700);
+  assert.equal(seatDisc.monthlyExposureCents, 2000);
+});
+
+test("F-05: Pagination fails closed on truncated cap, malformed 200, and missing next URL", async () => {
+  const adapter = new PaddleAdapter({ gatewayBaseUrl: "http://mock.local" });
+
+  // 1. Malformed HTTP 200 missing data array
+  adapter._request = async () => ({ ok: true, status: 200, latencyMs: 1, requestId: "m1", data: { unexpected: true } });
+  await assert.rejects(() => adapter._paginate("/customers"), /malformed response schema/i);
+
+  // 2. has_more=true without pagination.next
+  adapter._request = async () => ({ ok: true, status: 200, latencyMs: 1, requestId: "m2", data: { data: [], meta: { pagination: { has_more: true } } } });
+  await assert.rejects(() => adapter._paginate("/customers"), /without a valid pagination\.next/i);
+
+  // 3. Exceeding maxPages with has_more=true
+  adapter._request = async () => ({
+    ok: true, status: 200, latencyMs: 1, requestId: "m3",
+    data: { data: [{ id: "x" }], meta: { pagination: { has_more: true, next: "https://sandbox-api.paddle.com/customers?after=x" } } },
+  });
+  await assert.rejects(() => adapter._paginate("/customers", 3), /exceeded pagination cap/i);
+});
+
+test("F-06: Zero-Secret Audit catches BOX_CLIENT_SECRET/BOX_OAUTH_TOKEN, .env files, and fails closed on errors", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pesut-sec-"));
+  const fakeKey = ["pdl", "sdbx", "apikey", "1234567890abcdef"].join("_");
+  fs.writeFileSync(path.join(tmpDir, ".env"), `KEY=${fakeKey}\n`, "utf8");
+
+  const res = runZeroSecretAudit(tmpDir, {
+    BOX_CLIENT_SECRET: "opaque-secret-value",
+    BOX_OAUTH_TOKEN: "opaque-token-value",
+  });
+  assert.equal(res.passed, false);
+  assert.equal(res.envSecretHits.length, 2);
+  assert.equal(res.fileSecretHits.length, 1);
+  assert.equal(res.filesScanned, 1);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+
+  // Unreadable / non-existent root must fail closed
+  const missing = runZeroSecretAudit(path.join(os.tmpdir(), "pesut-does-not-exist-xyz"));
+  assert.equal(missing.passed, false);
+  assert.equal(missing.incomplete, true);
+});
+
+test("F-07: Read-only probe rejects generic gateway 403 and requires Paddle-authored forbidden", async () => {
+  const adapter = new PaddleAdapter({ gatewayBaseUrl: "http://mock.local" });
+  adapter._request = async (p, { method = "GET" } = {}) => {
+    if (method === "GET") return { ok: true, status: 200, latencyMs: 5, requestId: "r_ok", data: { data: [] } };
+    return {
+      ok: false, status: 403, latencyMs: 5, requestId: null,
+      data: { error: { code: "gateway_blocked", detail: "Blocked by proxy" } },
+    };
+  };
+  const spoofed = await adapter.probeBlockedWrite({ realTransactionId: "txn_1" });
+  assert.equal(spoofed.http403All, true);
+  assert.equal(spoofed.paddleAuthoredAll, false);
+  assert.equal(spoofed.passed, false);
+
+  // Authentic Paddle forbidden response passes
+  adapter._request = async (p, { method = "GET" } = {}) => {
+    if (method === "GET") return { ok: true, status: 200, latencyMs: 5, requestId: "r_ok", data: { data: [] } };
+    return {
+      ok: false, status: 403, latencyMs: 5, requestId: "req_paddle_403",
+      data: { error: { code: "forbidden", detail: "Forbidden: not authorized to create customer" }, meta: { request_id: "req_paddle_403" } },
+    };
+  };
+  const genuine = await adapter.probeBlockedWrite({ realTransactionId: "txn_1" });
+  assert.equal(genuine.paddleAuthoredAll, true);
+  assert.equal(genuine.passed, true);
+});
+
+test("F-08: Partial Box publish preserves partialResult and retries idempotently into same folder", async () => {
+  const box = new BoxClient({ gatewayBaseUrl: "http://mock.box" });
+  const storedFiles = [];
+  let failSecond = true;
+
+  box.ensureFolder = async (name) => ({ folder: { id: `fld_${name}`, name }, created: false, latencyMs: 10 });
+  box.listFolder = async () => ({ entries: storedFiles.map((f) => ({ type: "file", ...f })), status: 200, latencyMs: 5 });
+  box.uploadFile = async ({ fileName, content }) => {
+    if (fileName === "findings.csv" && failSecond) {
+      failSecond = false;
+      throw new Error("Simulated transient 502 on findings.csv");
+    }
+    const id = `file_${storedFiles.length + 1}`;
+    storedFiles.push({ id, name: fileName, size: Buffer.byteLength(content) });
+    return { ok: true, status: 201, latencyMs: 25, fileId: id, fileName, sizeBytes: Buffer.byteLength(content), endpointUsed: "/upload/files/content" };
+  };
+
+  const packFiles = [
+    { fileName: "audit-report.md", content: "# report", contentType: "text/markdown" },
+    { fileName: "findings.csv", content: "a,b", contentType: "text/csv" },
+    { fileName: "evidence.json", content: "{}", contentType: "application/json" },
+  ];
+
+  // Attempt 1 fails on file #2 -> throws with structured partialResult
+  let caught = null;
+  try {
+    await box.publishAuditPack({ rootFolderName: "Billing-Audits", runFolderName: "pesut-run_test", files: packFiles });
+  } catch (err) {
+    caught = err;
+  }
+  assert.ok(caught?.partialResult);
+  assert.equal(caught.partialResult.status, "partial");
+  assert.equal(caught.partialResult.files.length, 1);
+  assert.equal(caught.partialResult.failedFile.fileName, "findings.csv");
+
+  // Attempt 2 resumes idempotently into same folder -> reuses audit-report.md, uploads remaining 2 -> exactly 3 files!
+  const retryRes = await box.publishAuditPack({ rootFolderName: "Billing-Audits", runFolderName: "pesut-run_test", files: packFiles });
+  assert.equal(retryRes.status, "complete");
+  assert.equal(retryRes.files.length, 3);
+  assert.equal(retryRes.files[0].reusedExisting, true);
+  assert.equal(storedFiles.length, 3);
 });

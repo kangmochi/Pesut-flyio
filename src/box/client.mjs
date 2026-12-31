@@ -213,7 +213,10 @@ export class BoxClient {
   }
 
   /**
-   * Creates `/Billing-Audits/<runFolderName>` and uploads audit-report.md, findings.csv, and evidence.json.
+   * Idempotently creates `/Billing-Audits/<runFolderName>` and uploads audit-report.md,
+   * findings.csv, and evidence.json. On retry, existing files in the same run folder are
+   * reused rather than duplicated. On mid-pack failure, attaches structured `partialResult`
+   * to the thrown error so the caller can persist the partial state and telemetry.
    */
   async publishAuditPack({ rootFolderName = "Billing-Audits", runFolderName, files }) {
     const telemetry = [];
@@ -223,36 +226,94 @@ export class BoxClient {
     const subRes = await this.ensureFolder(runFolderName, rootRes.folder.id);
     telemetry.push({ source: "box", endpoint: `ensureFolder(${runFolderName})`, method: "POST/GET", status: 200, latencyMs: subRes.latencyMs, ok: true });
 
+    // Check existing files in the authoritative run folder to support idempotent retry
+    const existingList = await this.listFolder(subRes.folder.id);
+    telemetry.push({
+      source: "box",
+      endpoint: `/2.0/folders/${subRes.folder.id}/items`,
+      method: "GET",
+      status: existingList.status,
+      latencyMs: existingList.latencyMs,
+      ok: true,
+    });
+    const existingByName = new Map(
+      (existingList.entries || [])
+        .filter((e) => e.type === "file")
+        .map((e) => [String(e.name).toLowerCase(), e])
+    );
+
     const uploadedFiles = [];
     for (const f of files) {
-      const res = await this.uploadFile({
-        parentFolderId: subRes.folder.id,
-        fileName: f.fileName,
-        content: f.content,
-        contentType: f.contentType,
-      });
-      telemetry.push({
-        source: "box",
-        endpoint: res.endpointUsed,
-        method: "POST",
-        status: res.status,
-        latencyMs: res.latencyMs,
-        ok: true,
-      });
-      uploadedFiles.push({
-        fileId: res.fileId,
-        fileName: res.fileName,
-        sizeBytes: res.sizeBytes,
-        latencyMs: res.latencyMs,
-      });
+      const existing = existingByName.get(String(f.fileName).toLowerCase());
+      if (existing) {
+        uploadedFiles.push({
+          fileId: existing.id,
+          fileName: existing.name,
+          sizeBytes: existing.size ?? Buffer.byteLength(f.content, "utf8"),
+          latencyMs: 0,
+          reusedExisting: true,
+        });
+        continue;
+      }
+
+      try {
+        const res = await this.uploadFile({
+          parentFolderId: subRes.folder.id,
+          fileName: f.fileName,
+          content: f.content,
+          contentType: f.contentType,
+        });
+        telemetry.push({
+          source: "box",
+          endpoint: res.endpointUsed,
+          method: "POST",
+          status: res.status,
+          latencyMs: res.latencyMs,
+          ok: true,
+        });
+        uploadedFiles.push({
+          fileId: res.fileId,
+          fileName: res.fileName,
+          sizeBytes: res.sizeBytes,
+          latencyMs: res.latencyMs,
+          reusedExisting: false,
+        });
+      } catch (err) {
+        telemetry.push({
+          source: "box",
+          endpoint: "/upload/files/content",
+          method: "POST",
+          status: 502,
+          latencyMs: 0,
+          ok: false,
+        });
+        err.partialResult = {
+          status: uploadedFiles.length > 0 ? "partial" : "failed",
+          publishedAt: new Date().toISOString(),
+          rootFolderId: rootRes.folder.id,
+          runFolderId: subRes.folder.id,
+          runFolderPath: `/${rootFolderName}/${runFolderName}`,
+          files: uploadedFiles,
+          expectedCount: files.length,
+          failedFile: {
+            fileName: f.fileName,
+            error: err.message,
+          },
+          telemetry,
+        };
+        throw err;
+      }
     }
 
     return {
+      status: "complete",
       publishedAt: new Date().toISOString(),
       rootFolderId: rootRes.folder.id,
       runFolderId: subRes.folder.id,
       runFolderPath: `/${rootFolderName}/${runFolderName}`,
       files: uploadedFiles,
+      expectedCount: files.length,
+      failedFile: null,
       telemetry,
     };
   }

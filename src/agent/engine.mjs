@@ -1,13 +1,55 @@
 import crypto from "node:crypto";
 
+export const AUDIT_RUN_SCHEMA_VERSION = 2;
+
+export function isValidRunSchema(run) {
+  if (!run || run.schemaVersion !== AUDIT_RUN_SCHEMA_VERSION || !run.summary) return false;
+  const s = run.summary;
+  const reqNums = [
+    s.totalGrossCents,
+    s.totalDiscountCents,
+    s.totalTaxCents,
+    s.totalBilledCents,
+    s.totalNetEarningsCents,
+  ];
+  return reqNums.every((n) => typeof n === "number" && Number.isFinite(n)) && Array.isArray(run.taxByCountry);
+}
+
+export function toMonthlyFactor(interval = "month", frequency = 1) {
+  const freq = Math.max(1, Number(frequency || 1) || 1);
+  switch (String(interval || "month").toLowerCase()) {
+    case "day":
+      return 30 / freq;
+    case "week":
+      return (52 / 12) / freq;
+    case "year":
+      return 1 / (12 * freq);
+    case "month":
+    default:
+      return 1 / freq;
+  }
+}
+
+export function computeItemMonthlyCents(item, fallbackInterval = "month", fallbackFrequency = 1) {
+  const unit = Number(item?.unitAmountCents || 0);
+  const qty = Math.max(1, Number(item?.quantity ?? 1) || 1);
+  const interval = item?.billingCycleInterval || item?.billingCycle || fallbackInterval;
+  const freq = item?.billingCycleFrequency ?? fallbackFrequency;
+  return Math.round(unit * qty * toMonthlyFactor(interval, freq));
+}
+
 /**
  * Pesut 4-Cycle Autonomous Agent Loop (100% deterministic — 0 LLM math):
  * 1. Observe & Reason against Personal Policy (Paddle live + Box pricing-policy.json + SQLite memory)
- * 2. Run 3 Core Deterministic Billing Rules + Global Tax/Fee/Net-Earnings per Country
+ * 2. Run 3 Core Deterministic Billing Rules + Global Tax/Fee/Net-Earnings per Country & Currency
  * 3. Autonomous Triage (AUTO-SUPPRESSED vs ESCALATE TO OWNER) + Delta Tracking
  * 4. Human-in-the-Loop Action Drafting (Action Queue awaiting owner approval)
  */
 export function runPesutAudit({ snapshot, policy, policyMeta, previousRun = null, exceptionMap = new Map(), now = new Date() }) {
+  if (snapshot?.completeness && snapshot.completeness.complete === false) {
+    throw new Error("Refusing to audit an incomplete provider snapshot (fail-closed).");
+  }
+
   const runId = `run_${now.toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}_${crypto.randomBytes(2).toString("hex")}`;
   const rawFindings = [];
 
@@ -30,13 +72,25 @@ export function runPesutAudit({ snapshot, policy, policyMeta, previousRun = null
   for (const [groupKey, entries] of activeByEmailAndPlan.entries()) {
     if (entries.length < 2) continue;
     const [email] = groupKey.split("::");
-    const subIds = entries.map((e) => e.sub.id).sort();
-    const customerIds = [...new Set(entries.map((e) => e.sub.customerId))].sort();
-    const planLabel = entries[0].item.priceName || entries[0].item.planKey;
-    const unitCents = entries[0].item.unitAmountCents || 0;
-    const extraCount = entries.length - 1;
-    const exposureCents = unitCents * extraCount;
-    const fingerprint = makeFingerprint("RULE_DUP_SUB", email, entries[0].item.priceId || entries[0].item.planKey);
+    const sortedEntries = [...entries].sort((a, b) => String(a.sub.id).localeCompare(String(b.sub.id)));
+    const subIds = sortedEntries.map((e) => e.sub.id);
+    const customerIds = [...new Set(sortedEntries.map((e) => e.sub.customerId))].sort();
+    const planLabel = sortedEntries[0].item.priceName || sortedEntries[0].item.planKey;
+    const unitCents = sortedEntries[0].item.unitAmountCents || 0;
+    // Sum monthly-normalized exposure of all extra subscriptions (accounts for quantity, annual interval, & frequency)
+    const exposureCents = sortedEntries
+      .slice(1)
+      .reduce(
+        (acc, e) =>
+          acc +
+          computeItemMonthlyCents(
+            e.item,
+            e.sub.billingCycleInterval || "month",
+            e.sub.billingCycleFrequency || 1
+          ),
+        0
+      );
+    const fingerprint = makeFingerprint("RULE_DUP_SUB", email, sortedEntries[0].item.priceId || sortedEntries[0].item.planKey);
 
     rawFindings.push({
       fingerprint,
@@ -94,15 +148,24 @@ export function runPesutAudit({ snapshot, policy, policyMeta, previousRun = null
       const isStatusExpired = sub.discountStatus === "expired" || sub.discountStatus === "archived";
 
       if (isPolicyExpired || isDateExpired || isStatusExpired) {
-        const baseCents = (sub.items || []).reduce(
-          (acc, it) => acc + (it.unitAmountCents || 0) * (it.quantity || 1),
+        const subInterval = sub.billingCycleInterval || sub.items?.[0]?.billingCycleInterval || "month";
+        const subFreq = sub.billingCycleFrequency || sub.items?.[0]?.billingCycleFrequency || 1;
+        const cycleFactor = toMonthlyFactor(subInterval, subFreq);
+        const monthlyBaseCents = (sub.items || []).reduce(
+          (acc, it) => acc + computeItemMonthlyCents(it, subInterval, subFreq),
+          0
+        );
+        const totalQuantity = (sub.items || []).reduce(
+          (acc, it) => acc + Math.max(1, Number(it.quantity ?? 1) || 1),
           0
         );
         let monthlyLeakCents = 0;
         if (sub.discountType === "percentage") {
-          monthlyLeakCents = Math.round(baseCents * (Number(sub.discountAmount || 0) / 100));
-        } else if (sub.discountType === "flat" || sub.discountType === "flat_per_seat") {
-          monthlyLeakCents = Math.round(Number(sub.discountAmount || 0));
+          monthlyLeakCents = Math.round(monthlyBaseCents * (Number(sub.discountAmount || 0) / 100));
+        } else if (sub.discountType === "flat") {
+          monthlyLeakCents = Math.round(Number(sub.discountAmount || 0) * cycleFactor);
+        } else if (sub.discountType === "flat_per_seat") {
+          monthlyLeakCents = Math.round(Number(sub.discountAmount || 0) * totalQuantity * cycleFactor);
         }
 
         const fingerprint = makeFingerprint("RULE_STUCK_DISCOUNT", sub.id, codeUpper);
@@ -128,7 +191,7 @@ export function runPesutAudit({ snapshot, policy, policyMeta, previousRun = null
             subscriptionId: sub.id,
             discountId: sub.discountId,
             discountCode: sub.discountCode,
-            baseAmountCents: baseCents,
+            baseAmountCents: monthlyBaseCents,
             estimatedMonthlyDiscountCents: monthlyLeakCents,
           },
           actionDraft: {
@@ -137,13 +200,13 @@ export function runPesutAudit({ snapshot, policy, policyMeta, previousRun = null
             readOnlyNote: "Pesut cannot mutate subscriptions (read-only key). Execute manually or approve as a grandfathered exception.",
             steps: [
               `Open subscription ${sub.id} in Paddle and remove discount ${sub.discountId || sub.discountCode}.`,
-              `Verify next billed amount restores to ${formatMoney(baseCents, sub.currencyCode)}.`,
+              `Verify next billed amount restores to ${formatMoney(monthlyBaseCents, sub.currencyCode)}/mo equivalent.`,
               `Or click "Approve Exception" if ${sub.customerEmail} is intentionally grandfathered.`,
             ],
             emailDraft: {
               to: sub.customerEmail,
               subject: `Heads-up: promotional discount ${sub.discountCode} ending soon`,
-              body: `Hi ${sub.customerName || "there"},\n\nJust a quick heads-up that the promotional discount (${sub.discountCode}) on your subscription (${sub.id}) has passed its promotional window and will roll back to standard pricing (${formatMoney(baseCents, sub.currencyCode)}/mo) on your next billing cycle.\n\nReply if you have any questions!\n\nBest,\nFounder`,
+              body: `Hi ${sub.customerName || "there"},\n\nJust a quick heads-up that the promotional discount (${sub.discountCode}) on your subscription (${sub.id}) has passed its promotional window and will roll back to standard pricing (${formatMoney(monthlyBaseCents, sub.currencyCode)}/mo) on your next billing cycle.\n\nReply if you have any questions!\n\nBest,\nFounder`,
             },
           },
         });
@@ -157,7 +220,11 @@ export function runPesutAudit({ snapshot, policy, policyMeta, previousRun = null
       const expected = Number(policyPlan.expected_amount_cents);
       const actual = Number(item.unitAmountCents || 0);
       if (actual !== expected) {
-        const diff = Math.abs(expected - actual) * (item.quantity || 1);
+        const cycleFactor = toMonthlyFactor(
+          item.billingCycleInterval || item.billingCycle || sub.billingCycleInterval || "month",
+          item.billingCycleFrequency || sub.billingCycleFrequency || 1
+        );
+        const diff = Math.round(Math.abs(expected - actual) * Math.max(1, Number(item.quantity ?? 1) || 1) * cycleFactor);
         const fingerprint = makeFingerprint("RULE_PRICE_DRIFT", sub.id, item.priceId);
         rawFindings.push({
           fingerprint,
@@ -201,7 +268,13 @@ export function runPesutAudit({ snapshot, policy, policyMeta, previousRun = null
     const sinceDate = sub.pastDueSince ? new Date(sub.pastDueSince) : now;
     const daysPastDue = Math.max(0, Math.floor((now.getTime() - sinceDate.getTime()) / (1000 * 60 * 60 * 24)));
     const mrrCents = (sub.items || []).reduce(
-      (acc, it) => acc + (it.unitAmountCents || 0) * (it.quantity || 1),
+      (acc, it) =>
+        acc +
+        computeItemMonthlyCents(
+          it,
+          sub.billingCycleInterval || "month",
+          sub.billingCycleFrequency || 1
+        ),
       0
     );
 
@@ -285,70 +358,129 @@ export function runPesutAudit({ snapshot, policy, policyMeta, previousRun = null
   }
 
   // ---------------------------------------------------------------------------
-  // MODULE 4: Global Digital Tax, Fee & Net-Earnings Breakdown per Country
-  // (Strictly from `status=completed` transactions with `include=address`)
+  // MODULE 4: Global Digital Tax, Fee & Net-Earnings Breakdown per Country & Currency
+  // (Strictly from `status=completed` transactions; uses adjusted_totals when present,
+  //  never mixes currencies, and separates credits / grand_total cleanly.)
   // ---------------------------------------------------------------------------
-  const byCountry = new Map();
-  let totalGrossCents = 0;
-  let totalDiscountCents = 0;
-  let totalTaxCents = 0;
-  let totalBilledCents = 0;
-  let totalFeeCents = 0;
-  let totalNetEarningsCents = 0;
+  const byCountryAndCurrency = new Map();
+  const byCurrency = new Map();
+  const countriesSet = new Set();
   let feePendingCount = 0;
+  let adjustedTransactionsCount = 0;
+
+  const ensureCurrencyBucket = (cur) => {
+    const code = String(cur || "USD").toUpperCase();
+    if (!byCurrency.has(code)) {
+      byCurrency.set(code, {
+        currencyCode: code,
+        transactionCount: 0,
+        adjustedTransactionsCount: 0,
+        totalGrossCents: 0,
+        totalDiscountCents: 0,
+        totalTaxCents: 0,
+        totalBilledCents: 0,
+        totalCreditCents: 0,
+        totalGrandTotalCents: 0,
+        totalFeeCents: 0,
+        totalNetEarningsCents: 0,
+        monthlyExposureCents: 0,
+      });
+    }
+    return byCurrency.get(code);
+  };
 
   for (const txn of snapshot.completedTransactions || []) {
-    const cc = txn.countryCode || "UNKNOWN";
-    if (!byCountry.has(cc)) {
-      byCountry.set(cc, {
+    const cc = String(txn.countryCode || "UNKNOWN").toUpperCase();
+    const cur = String(txn.currencyCode || "USD").toUpperCase();
+    countriesSet.add(cc);
+    const key = `${cc}::${cur}`;
+
+    if (!byCountryAndCurrency.has(key)) {
+      byCountryAndCurrency.set(key, {
         countryCode: cc,
-        currencyCode: txn.currencyCode || "USD",
+        currencyCode: cur,
         transactionCount: 0,
+        adjustedCount: 0,
         subtotalCents: 0,
         discountCents: 0,
         taxCents: 0,
+        billedCents: 0,
+        creditCents: 0,
+        grandTotalCents: 0,
         feeCents: 0,
         earningsCents: 0,
         taxRatesObserved: new Set(),
         transactionIds: [],
       });
     }
-    const bucket = byCountry.get(cc);
+    const bucket = byCountryAndCurrency.get(key);
+    const curBucket = ensureCurrencyBucket(cur);
+
+    const subCents = txn.subtotalCents || 0;
+    const discCents = txn.discountCents || 0;
+    const taxCents = txn.taxCents || 0;
+    const billedCents =
+      txn.totalCents !== null && txn.totalCents !== undefined
+        ? txn.totalCents
+        : Math.max(0, subCents - discCents) + taxCents;
+    const creditCents = txn.creditCents || 0;
+    const grandTotalCents =
+      txn.grandTotalCents !== null && txn.grandTotalCents !== undefined
+        ? txn.grandTotalCents
+        : Math.max(0, billedCents - creditCents);
+
     bucket.transactionCount += 1;
-    bucket.subtotalCents += txn.subtotalCents || 0;
-    bucket.discountCents += txn.discountCents || 0;
-    bucket.taxCents += txn.taxCents || 0;
+    bucket.subtotalCents += subCents;
+    bucket.discountCents += discCents;
+    bucket.taxCents += taxCents;
+    bucket.billedCents += billedCents;
+    bucket.creditCents += creditCents;
+    bucket.grandTotalCents += grandTotalCents;
+
+    curBucket.transactionCount += 1;
+    curBucket.totalGrossCents += subCents;
+    curBucket.totalDiscountCents += discCents;
+    curBucket.totalTaxCents += taxCents;
+    curBucket.totalBilledCents += billedCents;
+    curBucket.totalCreditCents += creditCents;
+    curBucket.totalGrandTotalCents += grandTotalCents;
+
+    if (txn.hasAdjustments) {
+      bucket.adjustedCount += 1;
+      curBucket.adjustedTransactionsCount += 1;
+      adjustedTransactionsCount += 1;
+    }
+
     if (txn.feeCents !== null && txn.feeCents !== undefined) {
       bucket.feeCents += txn.feeCents;
-      totalFeeCents += txn.feeCents;
+      curBucket.totalFeeCents += txn.feeCents;
     } else {
       feePendingCount += 1;
     }
     if (txn.earningsCents !== null && txn.earningsCents !== undefined) {
       bucket.earningsCents += txn.earningsCents;
-      totalNetEarningsCents += txn.earningsCents;
+      curBucket.totalNetEarningsCents += txn.earningsCents;
     }
     for (const tr of txn.taxRates || []) {
       if (tr.taxRate) bucket.taxRatesObserved.add(tr.taxRate);
     }
     bucket.transactionIds.push(txn.id);
-
-    totalGrossCents += txn.subtotalCents || 0;
-    totalDiscountCents += txn.discountCents || 0;
-    totalTaxCents += txn.taxCents || 0;
-    totalBilledCents += txn.totalCents || Math.max(0, (txn.subtotalCents || 0) - (txn.discountCents || 0)) + (txn.taxCents || 0);
   }
 
-  const taxByCountry = [...byCountry.values()]
+  const taxByCountry = [...byCountryAndCurrency.values()]
     .map((b) => {
       const taxableCents = Math.max(0, b.subtotalCents - (b.discountCents || 0));
       return {
         countryCode: b.countryCode,
         currencyCode: b.currencyCode,
         transactionCount: b.transactionCount,
+        adjustedCount: b.adjustedCount,
         subtotalCents: b.subtotalCents,
         discountCents: b.discountCents || 0,
         taxCents: b.taxCents,
+        billedCents: b.billedCents,
+        creditCents: b.creditCents,
+        grandTotalCents: b.grandTotalCents,
         feeCents: b.feeCents,
         earningsCents: b.earningsCents,
         effectiveTaxRatePct:
@@ -360,36 +492,69 @@ export function runPesutAudit({ snapshot, policy, policyMeta, previousRun = null
     .sort((a, b) => b.earningsCents - a.earningsCents || b.subtotalCents - a.subtotalCents);
 
   // ---------------------------------------------------------------------------
-  // Summary & Action Queue
+  // Summary & Action Queue (Currency-safe: never sum mixed currencies)
   // ---------------------------------------------------------------------------
   const escalated = triagedFindings.filter((f) => f.triageDecision === "ESCALATE TO OWNER");
   const suppressed = triagedFindings.filter((f) => f.triageDecision === "AUTO-SUPPRESSED");
-  const totalExposureCents = escalated.reduce((acc, f) => acc + (f.monthlyExposureCents || 0), 0);
+
+  for (const f of escalated) {
+    const curBucket = ensureCurrencyBucket(f.currencyCode || policy.currency || "USD");
+    curBucket.monthlyExposureCents += f.monthlyExposureCents || 0;
+  }
+
+  const summaryByCurrency = [...byCurrency.values()].sort(
+    (a, b) => b.totalNetEarningsCents - a.totalNetEarningsCents || a.currencyCode.localeCompare(b.currencyCode)
+  );
+  const currenciesObserved = summaryByCurrency.map((c) => c.currencyCode);
+  const mixedCurrencies = currenciesObserved.length > 1;
+  const primaryCur =
+    summaryByCurrency.length === 1
+      ? summaryByCurrency[0]
+      : {
+          currencyCode: mixedCurrencies ? "MIXED" : (policy.currency || "USD").toUpperCase(),
+          totalGrossCents: 0,
+          totalDiscountCents: 0,
+          totalTaxCents: 0,
+          totalBilledCents: 0,
+          totalCreditCents: 0,
+          totalGrandTotalCents: 0,
+          totalFeeCents: 0,
+          totalNetEarningsCents: 0,
+          monthlyExposureCents: 0,
+        };
 
   const summary = {
-    currency: (policy.currency || "USD").toUpperCase(),
+    currency: primaryCur.currencyCode,
+    mixedCurrencies,
+    currenciesObserved,
     customersScanned: (snapshot.customers || []).length,
     subscriptionsScanned: (snapshot.subscriptions || []).length,
     completedTransactionsScanned: (snapshot.completedTransactions || []).length,
-    countriesObserved: taxByCountry.length,
-    totalGrossCents,
-    totalDiscountCents,
-    totalTaxCents,
-    totalBilledCents,
-    totalFeeCents,
-    totalNetEarningsCents,
+    adjustedTransactionsCount,
+    countriesObserved: countriesSet.size,
+    totalGrossCents: primaryCur.totalGrossCents,
+    totalDiscountCents: primaryCur.totalDiscountCents,
+    totalTaxCents: primaryCur.totalTaxCents,
+    totalBilledCents: primaryCur.totalBilledCents,
+    totalCreditCents: primaryCur.totalCreditCents,
+    totalGrandTotalCents: primaryCur.totalGrandTotalCents,
+    totalFeeCents: primaryCur.totalFeeCents,
+    totalNetEarningsCents: primaryCur.totalNetEarningsCents,
     feePendingCount,
     escalatedCount: escalated.length,
     suppressedCount: suppressed.length,
     resolvedCount: resolvedFindings.length,
-    monthlyExposureCents: totalExposureCents,
+    monthlyExposureCents: primaryCur.monthlyExposureCents,
+    byCurrency: summaryByCurrency,
   };
 
   return {
+    schemaVersion: AUDIT_RUN_SCHEMA_VERSION,
     runId,
     createdAt: now.toISOString(),
     provider: snapshot.provider || "paddle",
     environment: snapshot.environment || "sandbox",
+    completeness: snapshot.completeness || { complete: true },
     policyMeta,
     summary,
     findings: triagedFindings,

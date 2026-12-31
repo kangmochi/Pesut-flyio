@@ -55,13 +55,15 @@ export class PaddleAdapter extends BillingAdapter {
     };
   }
 
-  async _paginate(path, maxPages = 5) {
+  async _paginate(path, maxPages = 10) {
     const items = [];
     const telemetry = [];
     let nextPath = path;
+    let pagesFetched = 0;
 
     for (let page = 0; page < maxPages && nextPath; page++) {
       const resp = await this._request(nextPath);
+      pagesFetched += 1;
       telemetry.push({
         source: "paddle",
         endpoint: nextPath,
@@ -77,24 +79,38 @@ export class PaddleAdapter extends BillingAdapter {
         throw new Error(`Paddle API ${nextPath} failed (${resp.status}): ${msg}`);
       }
 
-      const pageItems = Array.isArray(resp.data?.data) ? resp.data.data : [];
-      items.push(...pageItems);
+      if (!resp.data || typeof resp.data !== "object" || !Array.isArray(resp.data.data)) {
+        throw new Error(`Paddle API ${nextPath} returned malformed response schema (missing data array).`);
+      }
 
-      const hasMore = Boolean(resp.data?.meta?.pagination?.has_more);
-      const nextUrl = resp.data?.meta?.pagination?.next;
-      if (hasMore && nextUrl) {
-        try {
-          const parsed = new URL(nextUrl);
-          nextPath = `${parsed.pathname}${parsed.search}`;
-        } catch {
-          nextPath = null;
+      items.push(...resp.data.data);
+
+      const pagination = resp.data?.meta?.pagination;
+      const hasMore = Boolean(pagination?.has_more);
+      const nextUrl = pagination?.next;
+
+      if (hasMore) {
+        if (!nextUrl || typeof nextUrl !== "string") {
+          throw new Error(`Paddle API ${nextPath} reported has_more=true without a valid pagination.next URL.`);
         }
+        let parsed;
+        try {
+          parsed = new URL(nextUrl);
+        } catch {
+          throw new Error(`Paddle API ${nextPath} returned an unparseable pagination.next URL.`);
+        }
+        if (page + 1 >= maxPages) {
+          throw new Error(
+            `Paddle API ${path} exceeded pagination cap (${maxPages} pages) with more records remaining; refusing truncated audit.`
+          );
+        }
+        nextPath = `${parsed.pathname}${parsed.search}`;
       } else {
         nextPath = null;
       }
     }
 
-    return { items, telemetry };
+    return { items, telemetry, complete: true, pagesFetched };
   }
 
   async fetchSnapshot() {
@@ -150,14 +166,21 @@ export class PaddleAdapter extends BillingAdapter {
       const items = (s.items || []).map((item) => {
         const price = item.price || {};
         const unitAmountCents = Number(price.unit_price?.amount ?? 0);
+        const billingCycleInterval = price.billing_cycle?.interval || s.billing_cycle?.interval || "month";
+        const billingCycleFrequency = Math.max(
+          1,
+          Number(price.billing_cycle?.frequency ?? s.billing_cycle?.frequency ?? 1) || 1
+        );
         return {
           priceId: price.id || item.price_id || "unknown",
           productId: price.product_id || "unknown",
           priceName: price.name || price.description || price.id || "Plan",
-          planKey: derivePlanKey(price),
-          quantity: Number(item.quantity ?? 1),
+          planKey: derivePlanKey(price, billingCycleInterval, billingCycleFrequency),
+          quantity: Math.max(1, Number(item.quantity ?? 1) || 1),
           unitAmountCents,
-          billingCycle: price.billing_cycle?.interval || s.billing_cycle?.interval || "month",
+          billingCycle: billingCycleInterval,
+          billingCycleInterval,
+          billingCycleFrequency,
         };
       });
 
@@ -175,6 +198,11 @@ export class PaddleAdapter extends BillingAdapter {
             ? s.current_billing_period?.starts_at || s.updated_at || s.created_at
             : null,
         currencyCode: (s.currency_code || "USD").toUpperCase(),
+        billingCycleInterval: s.billing_cycle?.interval || items[0]?.billingCycleInterval || "month",
+        billingCycleFrequency: Math.max(
+          1,
+          Number(s.billing_cycle?.frequency ?? items[0]?.billingCycleFrequency ?? 1) || 1
+        ),
         discountId,
         discountCode: discountObj?.code || discountId || null,
         discountStatus: discountObj?.status || null,
@@ -186,7 +214,14 @@ export class PaddleAdapter extends BillingAdapter {
     });
 
     const completedTransactions = txnsRes.items.map((t) => {
-      const totals = t.details?.totals || {};
+      const orig = t.details?.totals || {};
+      const adj = t.details?.adjusted_totals || null;
+      const hasAdjustments = Boolean(
+        adj &&
+          (adj.total !== undefined || adj.earnings !== undefined || adj.subtotal !== undefined)
+      );
+      const effective = hasAdjustments ? adj : orig;
+
       const countryCode =
         t.address?.country_code ||
         t.checkout?.address?.country_code ||
@@ -198,6 +233,20 @@ export class PaddleAdapter extends BillingAdapter {
         taxCents: toNullableInt(r.totals?.tax),
       }));
 
+      const origSubtotal = toNullableInt(orig.subtotal) ?? 0;
+      const origDiscount = toNullableInt(orig.discount) ?? 0;
+      const origTax = toNullableInt(orig.tax) ?? 0;
+      const origTotal = toNullableInt(orig.total) ?? Math.max(0, origSubtotal - origDiscount) + origTax;
+      const creditCents = toNullableInt(orig.credit) ?? 0;
+      const grandTotalCents = toNullableInt(orig.grand_total) ?? Math.max(0, origTotal - creditCents);
+
+      const effSubtotal = toNullableInt(effective.subtotal) ?? origSubtotal;
+      const effDiscount = hasAdjustments ? (toNullableInt(adj.discount) ?? 0) : origDiscount;
+      const effTax = toNullableInt(effective.tax) ?? origTax;
+      const effTotal = toNullableInt(effective.total) ?? origTotal;
+      const effFee = toNullableInt(effective.fee);
+      const effEarnings = toNullableInt(effective.earnings);
+
       return {
         id: t.id,
         customerId: t.customer_id || null,
@@ -205,14 +254,40 @@ export class PaddleAdapter extends BillingAdapter {
         subscriptionId: t.subscription_id || null,
         status: t.status,
         billedAt: t.billed_at || t.created_at || null,
-        currencyCode: (totals.currency_code || t.currency_code || "USD").toUpperCase(),
+        currencyCode: (effective.currency_code || orig.currency_code || t.currency_code || "USD").toUpperCase(),
         countryCode: String(countryCode).toUpperCase(),
-        subtotalCents: toNullableInt(totals.subtotal) ?? 0,
-        discountCents: toNullableInt(totals.discount) ?? 0,
-        taxCents: toNullableInt(totals.tax) ?? 0,
-        totalCents: toNullableInt(totals.total) ?? 0,
-        feeCents: toNullableInt(totals.fee),
-        earningsCents: toNullableInt(totals.earnings),
+        hasAdjustments,
+        totalsBasis: hasAdjustments ? "adjusted" : "original",
+        subtotalCents: effSubtotal,
+        discountCents: effDiscount,
+        taxCents: effTax,
+        totalCents: effTotal,
+        creditCents: hasAdjustments ? 0 : creditCents,
+        grandTotalCents: hasAdjustments ? effTotal : grandTotalCents,
+        feeCents: effFee,
+        earningsCents: effEarnings,
+        originalTotals: {
+          subtotalCents: origSubtotal,
+          discountCents: origDiscount,
+          taxCents: origTax,
+          totalCents: origTotal,
+          creditCents,
+          grandTotalCents,
+          feeCents: toNullableInt(orig.fee),
+          earningsCents: toNullableInt(orig.earnings),
+          currencyCode: (orig.currency_code || t.currency_code || "USD").toUpperCase(),
+        },
+        adjustedTotals: hasAdjustments
+          ? {
+              subtotalCents: toNullableInt(adj.subtotal),
+              taxCents: toNullableInt(adj.tax),
+              totalCents: toNullableInt(adj.total),
+              feeCents: toNullableInt(adj.fee),
+              earningsCents: toNullableInt(adj.earnings),
+              currencyCode: (adj.currency_code || orig.currency_code || "USD").toUpperCase(),
+            }
+          : null,
+        payoutTotals: t.details?.adjusted_payout_totals || t.details?.payout_totals || null,
         taxRates,
       };
     });
@@ -221,6 +296,15 @@ export class PaddleAdapter extends BillingAdapter {
       provider: "paddle",
       environment: this.gatewayBaseUrl.includes("sandbox") ? "sandbox" : "paddle-gateway",
       fetchedAt: new Date().toISOString(),
+      completeness: {
+        complete: true,
+        pages: {
+          customers: customersRes.pagesFetched,
+          subscriptions: subsRes.pagesFetched,
+          discounts: discountsRes.pagesFetched,
+          transactions: txnsRes.pagesFetched,
+        },
+      },
       customers,
       subscriptions,
       discounts,
@@ -306,6 +390,7 @@ export class PaddleAdapter extends BillingAdapter {
         endpoint: "/customers",
         status: customerWriteResp.status,
         blocked: customerWriteResp.status === 403,
+        paddleAuthoredForbidden: isPaddleForbidden(customerWriteResp),
         errorCode: customerWriteResp.data?.error?.code || null,
         errorDetail: customerWriteResp.data?.error?.detail || null,
         latencyMs: customerWriteResp.latencyMs,
@@ -318,12 +403,16 @@ export class PaddleAdapter extends BillingAdapter {
         endpoint: "/adjustments",
         status: refundWriteResp.status,
         blocked: refundWriteResp.status === 403,
+        paddleAuthoredForbidden: isPaddleForbidden(refundWriteResp),
         errorCode: refundWriteResp.data?.error?.code || null,
         errorDetail: refundWriteResp.data?.error?.detail || null,
         latencyMs: refundWriteResp.latencyMs,
         requestId: refundWriteResp.requestId,
       });
     }
+
+    const http403All = checks.every((c) => c.blocked);
+    const paddleAuthoredAll = checks.every((c) => c.paddleAuthoredForbidden);
 
     return {
       verifiedAt: new Date().toISOString(),
@@ -340,15 +429,27 @@ export class PaddleAdapter extends BillingAdapter {
         endpoint: primaryEndpoint,
         status: primaryWrite.status,
         blocked: primaryWrite.status === 403,
+        paddleAuthoredForbidden: isPaddleForbidden(primaryWrite),
         errorCode: primaryWrite.data?.error?.code || null,
         errorDetail: primaryWrite.data?.error?.detail || null,
         latencyMs: primaryWrite.latencyMs,
         requestId: primaryWrite.requestId,
       },
       writeChecks: checks,
-      passed: readResp.status === 200 && checks.every((c) => c.blocked),
+      http403All,
+      paddleAuthoredAll,
+      passed: readResp.status === 200 && paddleAuthoredAll,
     };
   }
+}
+
+export function isPaddleForbidden(resp) {
+  if (!resp || resp.status !== 403) return false;
+  const err = resp.data?.error;
+  const codeOk = String(err?.code || "").toLowerCase() === "forbidden";
+  const detailOk = /not authorized|forbidden/i.test(String(err?.detail || ""));
+  const hasPaddleMeta = Boolean(resp.data?.meta?.request_id || resp.requestId);
+  return codeOk && detailOk && hasPaddleMeta;
 }
 
 function toNullableInt(val) {
@@ -357,11 +458,22 @@ function toNullableInt(val) {
   return Number.isFinite(n) ? Math.round(n) : null;
 }
 
-function derivePlanKey(price) {
+function derivePlanKey(price, interval = "month", frequency = 1) {
   const customKey = price.custom_data?.plan_key;
   if (customKey) return String(customKey).toLowerCase();
+
   const raw = String(price.name || price.description || "").toLowerCase();
-  if (raw.includes("team")) return "team_monthly";
-  if (raw.includes("pro")) return "pro_monthly";
-  return raw.replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "unknown_plan";
+  const normInterval = String(interval || "month").toLowerCase();
+  const freq = Math.max(1, Number(frequency || 1) || 1);
+  const cycleSuffix =
+    normInterval === "month" && freq === 1
+      ? "monthly"
+      : normInterval === "year" && freq === 1
+        ? "annual"
+        : `every_${freq}_${normInterval}`;
+
+  if (raw.includes("team")) return `team_${cycleSuffix}`;
+  if (raw.includes("pro")) return `pro_${cycleSuffix}`;
+  const base = raw.replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "unknown_plan";
+  return `${base}_${cycleSuffix}`;
 }

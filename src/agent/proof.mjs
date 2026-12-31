@@ -6,42 +6,60 @@ const SECRET_PATTERNS = [
   { name: "Stripe key (sk_/rk_)", regex: /\b(?:sk|rk)_(?:test|live)_[A-Za-z0-9]{12,}\b/ },
   { name: "Raw Bearer token", regex: /Authorization:\s*Bearer\s+[A-Za-z0-9._-]{20,}/i },
   { name: "Box developer token", regex: /\bbox_(?:dev|oauth)_[A-Za-z0-9]{16,}\b/i },
+  { name: "PEM private key", regex: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/ },
 ];
 
-const SENSITIVE_ENV_NAMES = [
-  "PADDLE_API_KEY",
-  "STRIPE_SECRET_KEY",
-  "BOX_ACCESS_TOKEN",
-  "BOX_REFRESH_TOKEN",
-  "OPENAI_API_KEY",
-  "ANTHROPIC_API_KEY",
-  "GEMINI_API_KEY",
-];
+// Any env var whose name looks credential-bearing is flagged unless explicitly allowlisted
+const CREDENTIAL_ENV_NAME_REGEX =
+  /(?:API_?KEY|SECRET|TOKEN|PASSW(?:OR)?D|PRIVATE_?KEY|ACCESS_?KEY|SEED_?KEY|OAUTH|CREDENTIAL|AUTH_?HEADER)/i;
+
+// Known safe non-credential runtime/platform env vars
+const SAFE_ENV_ALLOWLIST = new Set([
+  "PESUT_PADDLE_GATEWAY_URL",
+  "PESUT_BOX_GATEWAY_URL",
+  "PESUT_BOX_UPLOAD_GATEWAY_URL",
+  "PESUT_DATA_DIR",
+  "GPG_TTY",
+  "SSH_AUTH_SOCK",
+  "XDG_SESSION_TOKEN",
+]);
+
+const SCANNABLE_FILE_REGEX =
+  /(?:^\.env(?:\..+)?$|\.(?:mjs|js|cjs|ts|json|md|py|sh|yml|yaml|html|css|env|pem|key|crt|cfg|ini|toml|txt)$)/i;
 
 /**
- * Scans Sprite environment variables and project source files to verify
- * zero provider API keys or OAuth tokens exist inside the Sprite.
+ * Fail-closed zero-secret audit:
+ * - Flags any credential-like environment variable name (unless explicitly allowlisted)
+ *   and scans every env var value for known provider secret patterns.
+ * - Scans project source, public assets, dotfiles (.env*), and key/config files.
+ * - Fails closed (`passed: false`, `incomplete: true`) on any directory/file read error
+ *   or if zero files were scanned.
  */
-export function runZeroSecretAudit(projectRoot = process.cwd()) {
+export function runZeroSecretAudit(projectRoot = process.cwd(), env = process.env) {
   const envHits = [];
-  for (const [k, v] of Object.entries(process.env)) {
-    if (SENSITIVE_ENV_NAMES.includes(k) && v) {
-      envHits.push({ envVar: k, reason: "Sensitive provider env var present" });
+  for (const [k, v] of Object.entries(env || {})) {
+    const val = String(v || "");
+    if (!val) continue;
+    if (!SAFE_ENV_ALLOWLIST.has(k) && CREDENTIAL_ENV_NAME_REGEX.test(k)) {
+      envHits.push({ envVar: k, reason: "Credential-like environment variable name present" });
     }
     for (const pat of SECRET_PATTERNS) {
-      if (pat.regex.test(String(v || ""))) {
+      if (pat.regex.test(val)) {
         envHits.push({ envVar: k, reason: `Matched ${pat.name}` });
       }
     }
   }
 
   const fileHits = [];
+  const scanErrors = [];
   let filesScanned = 0;
+
   const walk = (dir) => {
-    let entries = [];
+    let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
+    } catch (err) {
+      scanErrors.push({ path: path.relative(projectRoot, dir) || ".", error: err.message });
       return;
     }
     for (const entry of entries) {
@@ -49,7 +67,7 @@ export function runZeroSecretAudit(projectRoot = process.cwd()) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(full);
-      } else if (/\.(mjs|js|ts|json|md|py|sh|yml|yaml|html|css)$/i.test(entry.name)) {
+      } else if (SCANNABLE_FILE_REGEX.test(entry.name)) {
         filesScanned += 1;
         try {
           const text = fs.readFileSync(full, "utf8");
@@ -61,21 +79,25 @@ export function runZeroSecretAudit(projectRoot = process.cwd()) {
               });
             }
           }
-        } catch {
-          // ignore unreadable files
+        } catch (err) {
+          scanErrors.push({ path: path.relative(projectRoot, full), error: err.message });
         }
       }
     }
   };
   walk(projectRoot);
 
+  const incomplete = scanErrors.length > 0 || filesScanned === 0;
+
   return {
     scannedAt: new Date().toISOString(),
-    envVarsChecked: Object.keys(process.env).length,
+    envVarsChecked: Object.keys(env || {}).length,
     filesScanned,
     envSecretHits: envHits,
     fileSecretHits: fileHits,
-    passed: envHits.length === 0 && fileHits.length === 0,
+    scanErrors,
+    incomplete,
+    passed: !incomplete && envHits.length === 0 && fileHits.length === 0,
   };
 }
 

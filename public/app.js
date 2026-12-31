@@ -139,6 +139,13 @@ function renderConsoleState() {
 
   renderExceptions(exceptions || []);
 
+  if (currentState.latestRunStale) {
+    showAlert(
+      "Cached audit snapshot uses an older schema. Click 'Run Live Audit' to generate a fresh v2 reconciled bookkeeping pack.",
+      true
+    );
+  }
+
   if (!latestRun) return;
   const s = latestRun.summary;
   const cur = s.currency || "USD";
@@ -191,13 +198,19 @@ function renderConsoleState() {
   setText("specSuppressed", String(s.suppressedCount));
   setText("specSuppressedSub", `Auto-suppressed via SQLite exception memory`);
 
-  // Box published banner
+  // Box published banner (supports complete, partial, and failed states)
   const pub = latestRun.boxPublishResult;
   const banner = document.getElementById("boxPublishedBanner");
   if (banner) {
     if (pub) {
       banner.classList.add("show");
-      setText("boxPublishedPath", `${pub.runFolderPath} (Box Folder #${pub.runFolderId})`);
+      const statusPrefix =
+        pub.status === "partial"
+          ? `PARTIAL (${(pub.files || []).length}/${pub.expectedCount || 3} uploaded — retry resumes same folder): `
+          : pub.status === "failed"
+            ? `FAILED (${pub.failedFile?.fileName || "upload"}): `
+            : "";
+      setText("boxPublishedPath", `${statusPrefix}${pub.runFolderPath} (Box Folder #${pub.runFolderId})`);
       const chips = document.getElementById("boxPublishedFiles");
       if (chips) {
         chips.innerHTML = (pub.files || [])
@@ -299,22 +312,25 @@ function renderTaxTable(rows) {
   const tbody = document.getElementById("taxTableBody");
   if (!tbody) return;
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:28px">Run a live audit to populate country tax &amp; net-earnings rows.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:28px">Run a live audit to populate country tax &amp; net-earnings rows.</td></tr>`;
     return;
   }
   tbody.innerHTML = rows
-    .map(
-      (r) => `
+    .map((r) => {
+      const billed = r.billedCents ?? Math.max(0, r.subtotalCents - (r.discountCents || 0)) + r.taxCents;
+      return `
       <tr class="tabular-nums">
         <td><span class="cc-pill">${esc(r.countryCode)}</span></td>
         <td class="num">${r.transactionCount}</td>
         <td class="num">${fmtMoney(r.subtotalCents, r.currencyCode)}</td>
+        <td class="num" style="color:var(--fg-3)">-${fmtMoney(r.discountCents || 0, r.currencyCode)}</td>
         <td class="num" style="color:var(--indigo-75)">${fmtMoney(r.taxCents, r.currencyCode)}</td>
+        <td class="num">${fmtMoney(billed, r.currencyCode)}</td>
         <td class="num">${r.effectiveTaxRatePct}%</td>
         <td class="num">${fmtMoney(r.feeCents, r.currencyCode)}</td>
         <td class="num net-val">${fmtMoney(r.earningsCents, r.currencyCode)}</td>
-      </tr>`
-    )
+      </tr>`;
+    })
     .join("");
 }
 
@@ -385,10 +401,12 @@ window.publishToBox = async function () {
   try {
     const res = await fetch("/api/box/publish", { method: "POST" });
     const data = await res.json();
+    if (data.latestRun) {
+      currentState.latestRun = data.latestRun;
+      renderConsoleState();
+    }
     if (!res.ok) throw new Error(data.error || "Box publish failed");
-    currentState.latestRun = data.latestRun;
-    renderConsoleState();
-    showAlert(`Uploaded 3 Bookkeeping Evidence Pack files to Box (${data.publishResult.runFolderPath}).`);
+    showAlert(`Uploaded ${data.publishResult.files.length} Bookkeeping Evidence Pack files to Box (${data.publishResult.runFolderPath}).`);
   } catch (err) {
     showAlert(`Box publish error: ${err.message}`, true);
   } finally {
@@ -497,12 +515,17 @@ async function initProofPage() {
 
 function renderProofPage(data) {
   const z = data.zeroSecretAudit;
-  setText("zeroSecretBadge", z.passed ? "PASS · 0 SECRETS" : "FAIL");
+  const zLabel = z.incomplete
+    ? "NOT VERIFIED · INCOMPLETE SCAN"
+    : z.passed
+      ? "PASS · 0 SECRETS"
+      : "FAIL · SECRET DETECTED";
+  setText("zeroSecretBadge", zLabel);
   const zDet = document.getElementById("zeroSecretDetails");
   if (zDet) {
     zDet.innerHTML = `
       <div>Environment variables scanned: <strong style="color:var(--indigo-100)">${z.envVarsChecked}</strong> (hits: ${z.envSecretHits.length})</div>
-      <div>Repository files scanned: <strong style="color:var(--indigo-100)">${z.filesScanned}</strong> (hits: ${z.fileSecretHits.length})</div>
+      <div>Repository files scanned: <strong style="color:var(--indigo-100)">${z.filesScanned}</strong> (hits: ${z.fileSecretHits.length} · errors: ${(z.scanErrors || []).length})</div>
       <div>Paddle Gateway: ${esc(data.connectors.paddle.gatewayHost || "not discovered")}</div>
       <div>Box Gateway: ${esc(data.connectors.box.gatewayHost || "not discovered")}</div>
     `;
@@ -555,7 +578,12 @@ function renderProofPage(data) {
 }
 
 function renderReadOnlyProbe(probe, perm) {
-  setText("readOnlyStatus", probe.passed ? "PASS · 200 READ / 403 WRITE BLOCKED" : "CHECK FAILED");
+  const strictlyVerified =
+    Boolean(probe.passed) && perm?.isStrictlyReadOnly === true && probe.paddleAuthoredAll !== false;
+  const label =
+    probe.statusLabel ||
+    (strictlyVerified ? "PASS · PADDLE-ENFORCED READ-ONLY (200 / 403)" : "FAIL · READ-ONLY NOT VERIFIED");
+  setText("readOnlyStatus", label);
   const rBox = document.getElementById("probeReadResult");
   if (rBox) {
     rBox.innerHTML = `Status: <strong style="color:var(--indigo-100)">HTTP ${probe.readCheck.status}</strong> · ${probe.readCheck.latencyMs}ms<br/>Request ID: ${esc(probe.readCheck.requestId || "n/a")}`;

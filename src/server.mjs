@@ -7,7 +7,7 @@ import { discoverConnectors } from "./gateway/discovery.mjs";
 import { PaddleAdapter } from "./adapters/paddle.mjs";
 import { BoxClient } from "./box/client.mjs";
 import { AgentStore } from "./agent/store.mjs";
-import { runPesutAudit } from "./agent/engine.mjs";
+import { runPesutAudit, isValidRunSchema } from "./agent/engine.mjs";
 import { buildEvidencePack } from "./agent/pack.mjs";
 import { runZeroSecretAudit, summarizeLatency } from "./agent/proof.mjs";
 
@@ -187,6 +187,14 @@ function reapplyExceptionsToRun(run) {
   });
   const escalated = findings.filter((f) => f.triageDecision === "ESCALATE TO OWNER");
   const suppressed = findings.filter((f) => f.triageDecision === "AUTO-SUPPRESSED");
+  const byCurrency = Array.isArray(run.summary?.byCurrency)
+    ? run.summary.byCurrency.map((b) => ({
+        ...b,
+        monthlyExposureCents: escalated
+          .filter((f) => (f.currencyCode || "USD").toUpperCase() === b.currencyCode)
+          .reduce((a, f) => a + (f.monthlyExposureCents || 0), 0),
+      }))
+    : undefined;
   const updated = {
     ...run,
     findings,
@@ -194,7 +202,10 @@ function reapplyExceptionsToRun(run) {
       ...run.summary,
       escalatedCount: escalated.length,
       suppressedCount: suppressed.length,
-      monthlyExposureCents: escalated.reduce((a, f) => a + (f.monthlyExposureCents || 0), 0),
+      monthlyExposureCents: run.summary?.mixedCurrencies
+        ? 0
+        : escalated.reduce((a, f) => a + (f.monthlyExposureCents || 0), 0),
+      ...(byCurrency ? { byCurrency } : {}),
     },
   };
   store.saveAuditRun(updated);
@@ -243,11 +254,13 @@ const server = http.createServer(async (req, res) => {
     if (method === "GET" && pathname === "/api/state") {
       const { connectors } = await getClients(false);
       const latestRun = store.getLatestRun();
+      const latestRunStale = Boolean(latestRun && !isValidRunSchema(latestRun));
       return sendJson(res, 200, {
         service: "pesut",
         storageMode: store.mode,
         connectors: sanitizeConnectors(connectors),
         latestRun,
+        latestRunStale,
         recentRuns: store.listRuns(8),
         exceptions: store.listExceptions(),
         actionLogs: store.listActionLogs(12),
@@ -377,6 +390,12 @@ const server = http.createServer(async (req, res) => {
       if (!latestRun) {
         return sendJson(res, 404, { error: "No audit run available yet. Run a live audit first." });
       }
+      if (!isValidRunSchema(latestRun)) {
+        return sendJson(res, 409, {
+          error: "Cached audit run uses an outdated schema without complete discount/billed totals. Click 'Run Live Audit' to generate a fresh bookkeeping pack.",
+          staleRunId: latestRun.runId,
+        });
+      }
       const files = buildEvidencePack(latestRun);
       return sendJson(res, 200, {
         runId: latestRun.runId,
@@ -389,7 +408,7 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // API: Publish Bookkeeping Evidence Pack live to Box (/Billing-Audits/<timestamp>/)
+    // API: Publish Bookkeeping Evidence Pack live to Box (/Billing-Audits/<runId>/)
     if (method === "POST" && pathname === "/api/box/publish") {
       if (inFlightPublish) {
         return sendJson(res, 409, { error: "A Box evidence-pack upload is already in progress." });
@@ -400,35 +419,62 @@ const server = http.createServer(async (req, res) => {
         if (!latestRun) {
           return sendJson(res, 400, { error: "No audit run available to publish. Run a live audit first." });
         }
+        if (!isValidRunSchema(latestRun)) {
+          return sendJson(res, 409, {
+            error: "Cached audit run uses an outdated schema. Click 'Run Live Audit' first before publishing to Box.",
+            staleRunId: latestRun.runId,
+          });
+        }
         const { box } = await getClients(false);
         if (!box.isConfigured()) {
           return sendJson(res, 503, { error: "Box Sprites connector not configured or discovered." });
         }
 
         const files = buildEvidencePack(latestRun);
-        const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-        const suffix = String(latestRun.runId || "").slice(-4) || "live";
-        const runFolderName = `pesut-${stamp}-${suffix}`;
+        // Authoritative deterministic folder per run ID so retries resume idempotently
+        const runFolderName = `pesut-${latestRun.runId}`;
 
-        const publishResult = await box.publishAuditPack({
-          rootFolderName: "Billing-Audits",
-          runFolderName,
-          files,
-        });
+        try {
+          const publishResult = await box.publishAuditPack({
+            rootFolderName: "Billing-Audits",
+            runFolderName,
+            files,
+          });
 
-        latestRun.boxPublishResult = publishResult;
-        latestRun.telemetry = [...(latestRun.telemetry || []), ...(publishResult.telemetry || [])];
-        store.saveAuditRun(latestRun);
-        store.logAction("BOX_PACK_PUBLISHED", latestRun.runId, {
-          runFolderPath: publishResult.runFolderPath,
-          fileIds: publishResult.files.map((f) => ({ name: f.fileName, id: f.fileId })),
-        });
+          latestRun.boxPublishResult = publishResult;
+          latestRun.telemetry = [...(latestRun.telemetry || []), ...(publishResult.telemetry || [])];
+          store.saveAuditRun(latestRun);
+          store.logAction("BOX_PACK_PUBLISHED", latestRun.runId, {
+            status: publishResult.status,
+            runFolderPath: publishResult.runFolderPath,
+            fileIds: publishResult.files.map((f) => ({ name: f.fileName, id: f.fileId })),
+          });
 
-        return sendJson(res, 200, {
-          ok: true,
-          publishResult,
-          latestRun,
-        });
+          return sendJson(res, 200, {
+            ok: true,
+            publishResult,
+            latestRun,
+          });
+        } catch (err) {
+          if (err?.partialResult) {
+            latestRun.boxPublishResult = err.partialResult;
+            latestRun.telemetry = [...(latestRun.telemetry || []), ...(err.partialResult.telemetry || [])];
+            store.saveAuditRun(latestRun);
+            store.logAction("BOX_PACK_PARTIAL_OR_FAILED", latestRun.runId, {
+              status: err.partialResult.status,
+              runFolderPath: err.partialResult.runFolderPath,
+              uploadedCount: err.partialResult.files.length,
+              failedFile: err.partialResult.failedFile,
+            });
+            return sendJson(res, 502, {
+              ok: false,
+              error: `Box publish ${err.partialResult.status}: uploaded ${err.partialResult.files.length}/${err.partialResult.expectedCount} files before failing on ${err.partialResult.failedFile?.fileName}. Retry to resume in the same folder.`,
+              publishResult: err.partialResult,
+              latestRun,
+            });
+          }
+          throw err;
+        }
       } finally {
         inFlightPublish = false;
       }
@@ -471,10 +517,32 @@ const server = http.createServer(async (req, res) => {
 
         const latestRun = store.getLatestRun();
         const realTransactionId = latestRun?.taxByCountry?.[0]?.transactionIds?.[0] || null;
-        const [permissionsIntrospection, readOnlyProbe] = await Promise.all([
+        const [permissionsIntrospection, rawProbe] = await Promise.all([
           paddle.introspectPermissions(),
           paddle.probeBlockedWrite({ realTransactionId }),
         ]);
+
+        // Fail closed: PASS requires BOTH server-verified zero write scopes AND Paddle-authored 403 Forbidden
+        const scopesStrictlyReadOnly = permissionsIntrospection.isStrictlyReadOnly === true;
+        const readOk = rawProbe.readCheck?.status === 200;
+        const paddleAuthored403 = rawProbe.paddleAuthoredAll === true;
+        const strictlyPassed = scopesStrictlyReadOnly && readOk && paddleAuthored403;
+
+        let statusLabel = "FAIL · READ-ONLY BOUNDARY NOT VERIFIED";
+        if (strictlyPassed) {
+          statusLabel = "PASS · PADDLE-ENFORCED READ-ONLY (200 / 403)";
+        } else if (!scopesStrictlyReadOnly) {
+          statusLabel = "FAIL · WRITE SCOPES PRESENT OR UNVERIFIED";
+        } else if (rawProbe.http403All && !paddleAuthored403) {
+          statusLabel = "403 OBSERVED · UPSTREAM ORIGIN UNVERIFIED";
+        }
+
+        const readOnlyProbe = {
+          ...rawProbe,
+          scopesStrictlyReadOnly,
+          passed: strictlyPassed,
+          statusLabel,
+        };
 
         const cached = store.getMeta("proof_cache") || {};
         cached.permissionsIntrospection = permissionsIntrospection;
@@ -484,6 +552,8 @@ const server = http.createServer(async (req, res) => {
 
         store.logAction("PROOF_READ_ONLY_TEST", null, {
           passed: readOnlyProbe.passed,
+          scopesStrictlyReadOnly,
+          paddleAuthored403,
           readStatus: readOnlyProbe.readCheck.status,
           writeStatus: readOnlyProbe.writeBlockCheck.status,
         });
