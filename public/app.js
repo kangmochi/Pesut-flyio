@@ -150,66 +150,91 @@ function renderConsoleState() {
   const s = latestRun.summary;
   const cur = s.currency || "USD";
 
+  const isMixed = Boolean(s.mixedCurrencies && Array.isArray(s.byCurrency) && s.byCurrency.length > 1);
+  const fmtMulti = (field) =>
+    isMixed
+      ? s.byCurrency.map((b) => fmtMoney(b[field], b.currencyCode)).join(" + ")
+      : fmtMoney(s[field], cur);
+
   // Console terminal lines (real live execution trace)
   const term = document.getElementById("termBody");
   if (term) {
     const reqId = (latestRun.telemetry || []).find((t) => t.requestId)?.requestId || "live-gateway";
+    const netSummaryStr = fmtMulti("totalNetEarningsCents");
+    const expSummaryStr = fmtMulti("monthlyExposureCents");
     const lines = [
       { cls: "cmd", text: `$ pesut observe --adapter paddle --box /Billing-Policies/pricing-policy.json` },
       { cls: "", text: `  zero-secret gateway ok · req=${reqId.slice(0, 18)}…` },
       { cls: "dim", text: `  policy sha256=${(latestRun.policyMeta?.sha256 || "n/a").slice(0, 16)} · ${s.customersScanned} customers · ${s.subscriptionsScanned} subs` },
       { cls: "cmd", text: `$ pesut tax-ledger --status completed --include address` },
-      { cls: "", text: `  ${s.completedTransactionsScanned} completed txns across ${s.countriesObserved} countries · net ${fmtMoney(s.totalNetEarningsCents, cur)}` },
+      { cls: "", text: `  ${s.completedTransactionsScanned} completed txns across ${s.countriesObserved} countries · net ${netSummaryStr}` },
       { cls: "cmd", text: `$ pesut triage --memory sqlite` },
-      { cls: "", text: `  escalated=${s.escalatedCount} (${fmtMoney(s.monthlyExposureCents, cur)}/mo) · auto-suppressed=${s.suppressedCount} · ${latestRun.totalDurationMs || 0}ms` },
+      { cls: "", text: `  escalated=${s.escalatedCount} (${expSummaryStr}/mo) · auto-suppressed=${s.suppressedCount} · ${latestRun.totalDurationMs || 0}ms` },
     ];
     term.innerHTML =
       lines.map((l) => `<div class="term-line ${l.cls}">${esc(l.text)}</div>`).join("") +
       `<div class="term-line dim">  0 raw API keys on Sprite · read-only enforced<span class="cursor"></span></div>`;
   }
 
-  // Right gauge & proportions (relative to total customer billed: gross - discounts + tax)
-  const billedBase = Math.max(
-    1,
-    s.totalBilledCents ||
-      Math.max(0, (s.totalGrossCents || 0) - (s.totalDiscountCents || 0)) + (s.totalTaxCents || 0) ||
-      s.totalGrossCents ||
-      1
-  );
-  const netPct = Math.min(100, Math.round(((s.totalNetEarningsCents || 0) / billedBase) * 100));
-  const taxPct = Math.min(100, Math.round(((s.totalTaxCents || 0) / billedBase) * 100));
-  const feePct = Math.min(100, Math.round(((s.totalFeeCents || 0) / billedBase) * 100));
+  // Right gauge & proportions (never render mixed currencies as zero or 0%)
+  if (isMixed) {
+    setText("kpiNetBig", fmtMulti("totalNetEarningsCents"));
+    setText("barNetVal", `${fmtMulti("totalNetEarningsCents")} (mixed currencies)`);
+    setText("barTaxVal", fmtMulti("totalTaxCents"));
+    setText("barFeeVal", fmtMulti("totalFeeCents"));
+    setWidth("barNetFill", "100%");
+    setWidth("barTaxFill", "25%");
+    setWidth("barFeeFill", "15%");
+  } else {
+    const billedBase = Math.max(
+      1,
+      s.totalBilledCents ||
+        Math.max(0, (s.totalGrossCents || 0) - (s.totalDiscountCents || 0)) + (s.totalTaxCents || 0) ||
+        s.totalGrossCents ||
+        1
+    );
+    const netPct = Math.min(100, Math.round(((s.totalNetEarningsCents || 0) / billedBase) * 100));
+    const taxPct = Math.min(100, Math.round(((s.totalTaxCents || 0) / billedBase) * 100));
+    const feePct = Math.min(100, Math.round(((s.totalFeeCents || 0) / billedBase) * 100));
 
-  setText("kpiNetBig", fmtMoney(s.totalNetEarningsCents, cur));
-  setText("barNetVal", `${fmtMoney(s.totalNetEarningsCents, cur)} (${netPct}%)`);
-  setText("barTaxVal", `${fmtMoney(s.totalTaxCents, cur)} (${taxPct}%)`);
-  setText("barFeeVal", `${fmtMoney(s.totalFeeCents, cur)} (${feePct}%)`);
-  setWidth("barNetFill", `${netPct}%`);
-  setWidth("barTaxFill", `${Math.max(4, taxPct)}%`);
-  setWidth("barFeeFill", `${Math.max(4, feePct)}%`);
+    setText("kpiNetBig", fmtMoney(s.totalNetEarningsCents, cur));
+    setText("barNetVal", `${fmtMoney(s.totalNetEarningsCents, cur)} (${netPct}%)`);
+    setText("barTaxVal", `${fmtMoney(s.totalTaxCents, cur)} (${taxPct}%)`);
+    setText("barFeeVal", `${fmtMoney(s.totalFeeCents, cur)} (${feePct}%)`);
+    setWidth("barNetFill", `${netPct}%`);
+    setWidth("barTaxFill", `${Math.max(4, taxPct)}%`);
+    setWidth("barFeeFill", `${Math.max(4, feePct)}%`);
+  }
 
   // 4-col editorial spec strip
-  setText("specGross", fmtMoney(s.totalGrossCents, cur));
-  setText("specGrossSub", `${s.completedTransactionsScanned} completed txns · ${s.countriesObserved} countries`);
-  setText("specTax", fmtMoney(s.totalTaxCents, cur));
+  setText("specGross", fmtMulti("totalGrossCents"));
+  setText(
+    "specGrossSub",
+    `${s.completedTransactionsScanned} completed txns · ${s.countriesObserved} countries${isMixed ? ` · ${(s.currenciesObserved || []).join("/")}` : ""}`
+  );
+  setText("specTax", fmtMulti("totalTaxCents"));
   setText("specTaxSub", `Merchant-of-Record VAT/GST collected`);
-  setText("specExposure", fmtMoney(s.monthlyExposureCents, cur));
+  setText("specExposure", fmtMulti("monthlyExposureCents"));
   setText("specExposureSub", `${s.escalatedCount} escalated finding(s) awaiting review`);
   setText("specSuppressed", String(s.suppressedCount));
   setText("specSuppressedSub", `Auto-suppressed via SQLite exception memory`);
 
-  // Box published banner (supports complete, partial, and failed states)
+  // Box published banner (supports complete, superseded, partial, conflict, and failed states)
   const pub = latestRun.boxPublishResult;
   const banner = document.getElementById("boxPublishedBanner");
   if (banner) {
     if (pub) {
       banner.classList.add("show");
       const statusPrefix =
-        pub.status === "partial"
-          ? `PARTIAL (${(pub.files || []).length}/${pub.expectedCount || 3} uploaded — retry resumes same folder): `
-          : pub.status === "failed"
-            ? `FAILED (${pub.failedFile?.fileName || "upload"}): `
-            : "";
+        pub.status === "superseded"
+          ? `SUPERSEDED (exception ledger changed — re-publish for updated pack): `
+          : pub.status === "partial"
+            ? `PARTIAL (${(pub.files || []).length}/${pub.expectedCount || 3} uploaded — retry resumes same folder): `
+            : pub.status === "conflict"
+              ? `CONFLICT (content hash mismatch on ${pub.failedFile?.fileName || "file"}): `
+              : pub.status === "failed"
+                ? `FAILED (${pub.failedFile?.fileName || "upload"}): `
+                : "";
       setText("boxPublishedPath", `${statusPrefix}${pub.runFolderPath} (Box Folder #${pub.runFolderId})`);
       const chips = document.getElementById("boxPublishedFiles");
       if (chips) {

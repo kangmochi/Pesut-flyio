@@ -55,7 +55,9 @@ export class BoxClient {
   }
 
   async listFolder(folderId = "0") {
-    const resp = await this._request(`/2.0/folders/${encodeURIComponent(folderId)}/items?limit=100`);
+    const resp = await this._request(
+      `/2.0/folders/${encodeURIComponent(folderId)}/items?limit=100&fields=id,name,size,sha1`
+    );
     if (!resp.ok) {
       throw new Error(`Box listFolder(${folderId}) failed (${resp.status}): ${JSON.stringify(resp.data)}`);
     }
@@ -193,6 +195,7 @@ export class BoxClient {
           latencyMs: resp.latencyMs,
           fileId: uploaded?.id || null,
           fileName: uploaded?.name || fileName,
+          sha1: uploaded?.sha1 || null,
           sizeBytes: uploaded?.size ?? Buffer.byteLength(content, "utf8"),
           endpointUsed: c.path,
         };
@@ -244,16 +247,53 @@ export class BoxClient {
 
     const uploadedFiles = [];
     for (const f of files) {
+      const localSha1 = crypto.createHash("sha1").update(f.content, "utf8").digest("hex");
+      const localSha256 = crypto.createHash("sha256").update(f.content, "utf8").digest("hex");
       const existing = existingByName.get(String(f.fileName).toLowerCase());
+
       if (existing) {
-        uploadedFiles.push({
-          fileId: existing.id,
-          fileName: existing.name,
-          sizeBytes: existing.size ?? Buffer.byteLength(f.content, "utf8"),
+        const remoteSha1 = existing.sha1 ? String(existing.sha1).toLowerCase() : null;
+        if (remoteSha1 && remoteSha1 === localSha1) {
+          uploadedFiles.push({
+            fileId: existing.id,
+            fileName: existing.name,
+            sizeBytes: existing.size ?? Buffer.byteLength(f.content, "utf8"),
+            sha1: remoteSha1,
+            sha256: localSha256,
+            latencyMs: 0,
+            reusedExisting: true,
+            contentHashVerified: true,
+          });
+          continue;
+        }
+        // Fail closed: NEVER certify stale or unverified Box content as complete on filename match alone
+        const mismatchErr = new Error(
+          `Content mismatch for existing Box file "${f.fileName}" (remote sha1=${remoteSha1 || "unverified"} vs local sha1=${localSha1}); refusing to certify stale Box content as complete.`
+        );
+        mismatchErr.statusCode = 409;
+        telemetry.push({
+          source: "box",
+          endpoint: `/2.0/folders/${subRes.folder.id}/items`,
+          method: "VERIFY",
+          status: 409,
           latencyMs: 0,
-          reusedExisting: true,
+          ok: false,
         });
-        continue;
+        mismatchErr.partialResult = {
+          status: uploadedFiles.length > 0 ? "partial" : "conflict",
+          publishedAt: new Date().toISOString(),
+          rootFolderId: rootRes.folder.id,
+          runFolderId: subRes.folder.id,
+          runFolderPath: `/${rootFolderName}/${runFolderName}`,
+          files: uploadedFiles,
+          expectedCount: files.length,
+          failedFile: {
+            fileName: f.fileName,
+            error: mismatchErr.message,
+          },
+          telemetry,
+        };
+        throw mismatchErr;
       }
 
       try {
@@ -275,8 +315,11 @@ export class BoxClient {
           fileId: res.fileId,
           fileName: res.fileName,
           sizeBytes: res.sizeBytes,
+          sha1: res.sha1 || localSha1,
+          sha256: localSha256,
           latencyMs: res.latencyMs,
           reusedExisting: false,
+          contentHashVerified: true,
         });
       } catch (err) {
         telemetry.push({

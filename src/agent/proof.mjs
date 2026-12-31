@@ -6,14 +6,14 @@ const SECRET_PATTERNS = [
   { name: "Stripe key (sk_/rk_)", regex: /\b(?:sk|rk)_(?:test|live)_[A-Za-z0-9]{12,}\b/ },
   { name: "Raw Bearer token", regex: /Authorization:\s*Bearer\s+[A-Za-z0-9._-]{20,}/i },
   { name: "Box developer token", regex: /\bbox_(?:dev|oauth)_[A-Za-z0-9]{16,}\b/i },
-  { name: "PEM private key", regex: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/ },
+  { name: "PEM private key", regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
 ];
 
 // Any env var whose name looks credential-bearing is flagged unless explicitly allowlisted
 const CREDENTIAL_ENV_NAME_REGEX =
   /(?:API_?KEY|SECRET|TOKEN|PASSW(?:OR)?D|PRIVATE_?KEY|ACCESS_?KEY|SEED_?KEY|OAUTH|CREDENTIAL|AUTH_?HEADER)/i;
 
-// Known safe non-credential runtime/platform env vars
+// Strictly non-credential runtime/platform env vars only (no *_TOKEN or *_SECRET vars)
 const SAFE_ENV_ALLOWLIST = new Set([
   "PESUT_PADDLE_GATEWAY_URL",
   "PESUT_BOX_GATEWAY_URL",
@@ -21,19 +21,21 @@ const SAFE_ENV_ALLOWLIST = new Set([
   "PESUT_DATA_DIR",
   "GPG_TTY",
   "SSH_AUTH_SOCK",
-  "XDG_SESSION_TOKEN",
 ]);
 
-const SCANNABLE_FILE_REGEX =
-  /(?:^\.env(?:\..+)?$|\.(?:mjs|js|cjs|ts|json|md|py|sh|yml|yaml|html|css|env|pem|key|crt|cfg|ini|toml|txt)$)/i;
+// Skip only known binary/media/database asset extensions; scan ALL other files including dotfiles & extensionless files (e.g. id_rsa, .env)
+const BINARY_FILE_EXT_REGEX =
+  /\.(?:jpg|jpeg|png|gif|webp|ico|bmp|svgz|woff|woff2|ttf|eot|otf|pdf|zip|gz|tar|tgz|7z|mp3|mp4|wav|mov|sqlite|sqlite-wal|sqlite-shm|db|bin|exe|dll|so|dylib)$/i;
+
+const MAX_SCAN_BYTES = 2 * 1024 * 1024;
 
 /**
  * Fail-closed zero-secret audit:
  * - Flags any credential-like environment variable name (unless explicitly allowlisted)
  *   and scans every env var value for known provider secret patterns.
- * - Scans project source, public assets, dotfiles (.env*), and key/config files.
- * - Fails closed (`passed: false`, `incomplete: true`) on any directory/file read error
- *   or if zero files were scanned.
+ * - Scans ALL non-binary project files including dotfiles (.env*) and extensionless files (id_rsa, etc.).
+ * - Fails closed (`passed: false`, `incomplete: true`) on any directory/file read error,
+ *   oversized skipped text file, or if zero files were scanned.
  */
 export function runZeroSecretAudit(projectRoot = process.cwd(), env = process.env) {
   const envHits = [];
@@ -67,9 +69,17 @@ export function runZeroSecretAudit(projectRoot = process.cwd(), env = process.en
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(full);
-      } else if (SCANNABLE_FILE_REGEX.test(entry.name)) {
-        filesScanned += 1;
+      } else if (entry.isFile() && !BINARY_FILE_EXT_REGEX.test(entry.name)) {
         try {
+          const stat = fs.statSync(full);
+          if (stat.size > MAX_SCAN_BYTES) {
+            scanErrors.push({
+              path: path.relative(projectRoot, full),
+              error: `Skipped oversized non-binary file (${stat.size} bytes > ${MAX_SCAN_BYTES})`,
+            });
+            continue;
+          }
+          filesScanned += 1;
           const text = fs.readFileSync(full, "utf8");
           for (const pat of SECRET_PATTERNS) {
             if (pat.regex.test(text)) {

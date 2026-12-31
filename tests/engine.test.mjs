@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 
 import { runPesutAudit, isValidRunSchema } from "../src/agent/engine.mjs";
 import { buildEvidencePack } from "../src/agent/pack.mjs";
@@ -234,15 +235,30 @@ test("Accounting invariant with discounts & CSV formula injection neutralization
   assert.ok(!csv.includes("_usd"), "CSV headers must be currency-neutral (F-03)");
 });
 
-test("F-01: Stale pre-v2 run fails schema validation and blocks pack generation", () => {
-  const staleRun = {
+test("F-01 / R-01: Pre-v2 and stale v2 (pre-68cf8fb) runs fail schema v3 validation and block pack generation", () => {
+  const staleV1 = {
     runId: "run_old",
     summary: { totalGrossCents: 35359, totalTaxCents: 3251, totalNetEarningsCents: 29176 },
     taxByCountry: [{ countryCode: "DE", discountCents: 4160 }],
     findings: [],
   };
-  assert.equal(isValidRunSchema(staleRun), false);
-  assert.throws(() => buildEvidencePack(staleRun), /stale or incomplete/i);
+  const staleV2 = {
+    schemaVersion: 2,
+    runId: "run_20261231042554_98ca",
+    summary: {
+      totalGrossCents: 31199,
+      totalDiscountCents: 0,
+      totalTaxCents: 3251,
+      totalBilledCents: 34450,
+      totalNetEarningsCents: 29176,
+    },
+    taxByCountry: [{ countryCode: "DE", discountCents: 0 }],
+    findings: [],
+  };
+  assert.equal(isValidRunSchema(staleV1), false);
+  assert.equal(isValidRunSchema(staleV2), false);
+  assert.throws(() => buildEvidencePack(staleV1), /stale or incomplete/i);
+  assert.throws(() => buildEvidencePack(staleV2), /stale or incomplete/i);
 });
 
 test("F-02: Paddle adjusted_totals, credit, and grand_total are preserved (no overstated earnings)", async () => {
@@ -333,7 +349,7 @@ test("F-02: Paddle adjusted_totals, credit, and grand_total are preserved (no ov
   assert.equal(snap2.completedTransactions[0].discountCents, 4160);
 });
 
-test("F-03: Mixed USD and EUR transactions in same country are never summed", () => {
+test("F-03 / R-03: Mixed USD and EUR transactions use null top-level scalars (never zero) and preserve byCurrency", () => {
   const mixedSnap = {
     ...SAMPLE_SNAPSHOT,
     subscriptions: [],
@@ -348,8 +364,12 @@ test("F-03: Mixed USD and EUR transactions in same country are never summed", ()
     policyMeta: { fileName: "pricing-policy.json", sha256: "abc123" },
     now: new Date("2026-12-31T00:00:00Z"),
   });
+  assert.equal(isValidRunSchema(run), true);
   assert.equal(run.summary.mixedCurrencies, true);
   assert.equal(run.summary.currency, "MIXED");
+  assert.equal(run.summary.totalGrossCents, null);
+  assert.equal(run.summary.totalNetEarningsCents, null);
+  assert.equal(run.summary.monthlyExposureCents, null);
   assert.equal(run.taxByCountry.length, 2);
   const usdBucket = run.summary.byCurrency.find((b) => b.currencyCode === "USD");
   const eurBucket = run.summary.byCurrency.find((b) => b.currencyCode === "EUR");
@@ -445,18 +465,22 @@ test("F-04: Annual interval, multi-quantity, and flat_per_seat discounts normali
   assert.equal(seatDisc.monthlyExposureCents, 2000);
 });
 
-test("F-05: Pagination fails closed on truncated cap, malformed 200, and missing next URL", async () => {
+test("F-05: Pagination fails closed on truncated cap, malformed 200, missing meta.pagination, and missing next URL", async () => {
   const adapter = new PaddleAdapter({ gatewayBaseUrl: "http://mock.local" });
 
   // 1. Malformed HTTP 200 missing data array
   adapter._request = async () => ({ ok: true, status: 200, latencyMs: 1, requestId: "m1", data: { unexpected: true } });
   await assert.rejects(() => adapter._paginate("/customers"), /malformed response schema/i);
 
-  // 2. has_more=true without pagination.next
+  // 2. HTTP 200 {"data":[]} without meta.pagination must fail closed (never complete:true)
+  adapter._request = async () => ({ ok: true, status: 200, latencyMs: 1, requestId: "m1b", data: { data: [] } });
+  await assert.rejects(() => adapter._paginate("/customers"), /missing meta\.pagination\.has_more/i);
+
+  // 3. has_more=true without pagination.next
   adapter._request = async () => ({ ok: true, status: 200, latencyMs: 1, requestId: "m2", data: { data: [], meta: { pagination: { has_more: true } } } });
   await assert.rejects(() => adapter._paginate("/customers"), /without a valid pagination\.next/i);
 
-  // 3. Exceeding maxPages with has_more=true
+  // 4. Exceeding maxPages with has_more=true
   adapter._request = async () => ({
     ok: true, status: 200, latencyMs: 1, requestId: "m3",
     data: { data: [{ id: "x" }], meta: { pagination: { has_more: true, next: "https://sandbox-api.paddle.com/customers?after=x" } } },
@@ -464,19 +488,22 @@ test("F-05: Pagination fails closed on truncated cap, malformed 200, and missing
   await assert.rejects(() => adapter._paginate("/customers", 3), /exceeded pagination cap/i);
 });
 
-test("F-06: Zero-Secret Audit catches BOX_CLIENT_SECRET/BOX_OAUTH_TOKEN, .env files, and fails closed on errors", () => {
+test("F-06: Zero-Secret Audit catches BOX_CLIENT_SECRET/XDG_SESSION_TOKEN, .env & extensionless id_rsa, and fails closed", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pesut-sec-"));
   const fakeKey = ["pdl", "sdbx", "apikey", "1234567890abcdef"].join("_");
+  const fakePem = ["-----BEGIN", "RSA PRIVATE", "KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n"].join(" ");
   fs.writeFileSync(path.join(tmpDir, ".env"), `KEY=${fakeKey}\n`, "utf8");
+  fs.writeFileSync(path.join(tmpDir, "id_rsa"), fakePem, "utf8");
 
   const res = runZeroSecretAudit(tmpDir, {
     BOX_CLIENT_SECRET: "opaque-secret-value",
     BOX_OAUTH_TOKEN: "opaque-token-value",
+    XDG_SESSION_TOKEN: "opaque-xdg-token",
   });
   assert.equal(res.passed, false);
-  assert.equal(res.envSecretHits.length, 2);
-  assert.equal(res.fileSecretHits.length, 1);
-  assert.equal(res.filesScanned, 1);
+  assert.equal(res.envSecretHits.length, 3);
+  assert.equal(res.fileSecretHits.length, 2);
+  assert.equal(res.filesScanned, 2);
   fs.rmSync(tmpDir, { recursive: true, force: true });
 
   // Unreadable / non-existent root must fail closed
@@ -485,13 +512,14 @@ test("F-06: Zero-Secret Audit catches BOX_CLIENT_SECRET/BOX_OAUTH_TOKEN, .env fi
   assert.equal(missing.incomplete, true);
 });
 
-test("F-07: Read-only probe rejects generic gateway 403 and requires Paddle-authored forbidden", async () => {
+test("F-07: Read-only probe rejects generic/header-only gateway 403 and requires full Paddle JSON error envelope", async () => {
   const adapter = new PaddleAdapter({ gatewayBaseUrl: "http://mock.local" });
+  // Proxy 403 with request-id header ONLY and no Paddle JSON meta.request_id / error.type / documentation_url
   adapter._request = async (p, { method = "GET" } = {}) => {
     if (method === "GET") return { ok: true, status: 200, latencyMs: 5, requestId: "r_ok", data: { data: [] } };
     return {
-      ok: false, status: 403, latencyMs: 5, requestId: null,
-      data: { error: { code: "gateway_blocked", detail: "Blocked by proxy" } },
+      ok: false, status: 403, latencyMs: 5, requestId: "hdr-only-req-id-1234",
+      data: { error: { code: "forbidden", detail: "Forbidden: not authorized" } },
     };
   };
   const spoofed = await adapter.probeBlockedWrite({ realTransactionId: "txn_1" });
@@ -499,12 +527,20 @@ test("F-07: Read-only probe rejects generic gateway 403 and requires Paddle-auth
   assert.equal(spoofed.paddleAuthoredAll, false);
   assert.equal(spoofed.passed, false);
 
-  // Authentic Paddle forbidden response passes
+  // Authentic Paddle 403 JSON envelope passes
   adapter._request = async (p, { method = "GET" } = {}) => {
     if (method === "GET") return { ok: true, status: 200, latencyMs: 5, requestId: "r_ok", data: { data: [] } };
     return {
       ok: false, status: 403, latencyMs: 5, requestId: "req_paddle_403",
-      data: { error: { code: "forbidden", detail: "Forbidden: not authorized to create customer" }, meta: { request_id: "req_paddle_403" } },
+      data: {
+        error: {
+          type: "request_error",
+          code: "forbidden",
+          detail: "Forbidden: not authorized to create customer",
+          documentation_url: "https://developer.paddle.com/v1/errors/shared/forbidden",
+        },
+        meta: { request_id: "req_paddle_403" },
+      },
     };
   };
   const genuine = await adapter.probeBlockedWrite({ realTransactionId: "txn_1" });
@@ -512,7 +548,7 @@ test("F-07: Read-only probe rejects generic gateway 403 and requires Paddle-auth
   assert.equal(genuine.passed, true);
 });
 
-test("F-08: Partial Box publish preserves partialResult and retries idempotently into same folder", async () => {
+test("F-08 / R-02: Box retry verifies SHA-1 before reusing and fails closed (409) on changed content", async () => {
   const box = new BoxClient({ gatewayBaseUrl: "http://mock.box" });
   const storedFiles = [];
   let failSecond = true;
@@ -525,12 +561,13 @@ test("F-08: Partial Box publish preserves partialResult and retries idempotently
       throw new Error("Simulated transient 502 on findings.csv");
     }
     const id = `file_${storedFiles.length + 1}`;
-    storedFiles.push({ id, name: fileName, size: Buffer.byteLength(content) });
-    return { ok: true, status: 201, latencyMs: 25, fileId: id, fileName, sizeBytes: Buffer.byteLength(content), endpointUsed: "/upload/files/content" };
+    const sha1 = crypto.createHash("sha1").update(content, "utf8").digest("hex");
+    storedFiles.push({ id, name: fileName, sha1, size: Buffer.byteLength(content) });
+    return { ok: true, status: 201, latencyMs: 25, fileId: id, fileName, sha1, sizeBytes: Buffer.byteLength(content), endpointUsed: "/upload/files/content" };
   };
 
   const packFiles = [
-    { fileName: "audit-report.md", content: "# report", contentType: "text/markdown" },
+    { fileName: "audit-report.md", content: "# report v1", contentType: "text/markdown" },
     { fileName: "findings.csv", content: "a,b", contentType: "text/csv" },
     { fileName: "evidence.json", content: "{}", contentType: "application/json" },
   ];
@@ -547,10 +584,27 @@ test("F-08: Partial Box publish preserves partialResult and retries idempotently
   assert.equal(caught.partialResult.files.length, 1);
   assert.equal(caught.partialResult.failedFile.fileName, "findings.csv");
 
-  // Attempt 2 resumes idempotently into same folder -> reuses audit-report.md, uploads remaining 2 -> exactly 3 files!
+  // Attempt 2 with IDENTICAL content resumes idempotently -> verifies SHA-1 and completes 3/3
   const retryRes = await box.publishAuditPack({ rootFolderName: "Billing-Audits", runFolderName: "pesut-run_test", files: packFiles });
   assert.equal(retryRes.status, "complete");
   assert.equal(retryRes.files.length, 3);
   assert.equal(retryRes.files[0].reusedExisting, true);
+  assert.equal(retryRes.files[0].contentHashVerified, true);
   assert.equal(storedFiles.length, 3);
+
+  // Attempt 3 with CHANGED content in the SAME folder MUST fail closed (409), NEVER certify stale Box files as complete!
+  const mutatedFiles = [
+    { fileName: "audit-report.md", content: "# report v2 MUTATED AFTER EXCEPTION", contentType: "text/markdown" },
+    { fileName: "findings.csv", content: "a,b,c", contentType: "text/csv" },
+    { fileName: "evidence.json", content: "{\"changed\":true}", contentType: "application/json" },
+  ];
+  let mismatchErr = null;
+  try {
+    await box.publishAuditPack({ rootFolderName: "Billing-Audits", runFolderName: "pesut-run_test", files: mutatedFiles });
+  } catch (err) {
+    mismatchErr = err;
+  }
+  assert.ok(mismatchErr, "Expected changed-content retry in same folder to reject");
+  assert.equal(mismatchErr.statusCode, 409);
+  assert.equal(mismatchErr.partialResult.status, "conflict");
 });

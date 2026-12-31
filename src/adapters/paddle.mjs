@@ -83,11 +83,17 @@ export class PaddleAdapter extends BillingAdapter {
         throw new Error(`Paddle API ${nextPath} returned malformed response schema (missing data array).`);
       }
 
+      const pagination = resp.data?.meta?.pagination;
+      if (!pagination || typeof pagination !== "object" || typeof pagination.has_more !== "boolean") {
+        throw new Error(
+          `Paddle API ${nextPath} returned malformed response schema (missing meta.pagination.has_more).`
+        );
+      }
+
       items.push(...resp.data.data);
 
-      const pagination = resp.data?.meta?.pagination;
-      const hasMore = Boolean(pagination?.has_more);
-      const nextUrl = pagination?.next;
+      const hasMore = pagination.has_more;
+      const nextUrl = pagination.next;
 
       if (hasMore) {
         if (!nextUrl || typeof nextUrl !== "string") {
@@ -459,10 +465,16 @@ export class PaddleAdapter extends BillingAdapter {
 export function isPaddleForbidden(resp) {
   if (!resp || resp.status !== 403) return false;
   const err = resp.data?.error;
-  const codeOk = String(err?.code || "").toLowerCase() === "forbidden";
-  const detailOk = /not authorized|forbidden/i.test(String(err?.detail || ""));
-  const hasPaddleMeta = Boolean(resp.data?.meta?.request_id || resp.requestId);
-  return codeOk && detailOk && hasPaddleMeta;
+  if (!err || typeof err !== "object") return false;
+  const typeOk = String(err.type || "").toLowerCase() === "request_error";
+  const codeOk = String(err.code || "").toLowerCase() === "forbidden";
+  const detailOk = /not authorized/i.test(String(err.detail || ""));
+  const docsOk =
+    typeof err.documentation_url === "string" &&
+    err.documentation_url.startsWith("https://developer.paddle.com/");
+  const bodyMetaReqId = resp.data?.meta?.request_id;
+  const metaOk = typeof bodyMetaReqId === "string" && bodyMetaReqId.trim().length >= 8;
+  return typeOk && codeOk && detailOk && docsOk && metaOk;
 }
 
 function toNullableInt(val) {

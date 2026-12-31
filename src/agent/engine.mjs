@@ -1,10 +1,23 @@
 import crypto from "node:crypto";
 
-export const AUDIT_RUN_SCHEMA_VERSION = 2;
+export const AUDIT_RUN_SCHEMA_VERSION = 3;
 
 export function isValidRunSchema(run) {
   if (!run || run.schemaVersion !== AUDIT_RUN_SCHEMA_VERSION || !run.summary) return false;
+  if (!Array.isArray(run.taxByCountry)) return false;
   const s = run.summary;
+  if (s.mixedCurrencies === true) {
+    if (!Array.isArray(s.byCurrency) || s.byCurrency.length < 2) return false;
+    return s.byCurrency.every((b) =>
+      [
+        b.totalGrossCents,
+        b.totalDiscountCents,
+        b.totalTaxCents,
+        b.totalBilledCents,
+        b.totalNetEarningsCents,
+      ].every((n) => typeof n === "number" && Number.isFinite(n))
+    );
+  }
   const reqNums = [
     s.totalGrossCents,
     s.totalDiscountCents,
@@ -12,7 +25,7 @@ export function isValidRunSchema(run) {
     s.totalBilledCents,
     s.totalNetEarningsCents,
   ];
-  return reqNums.every((n) => typeof n === "number" && Number.isFinite(n)) && Array.isArray(run.taxByCountry);
+  return reqNums.every((n) => typeof n === "number" && Number.isFinite(n));
 }
 
 export function toMonthlyFactor(interval = "month", frequency = 1) {
@@ -510,18 +523,31 @@ export function runPesutAudit({ snapshot, policy, policyMeta, previousRun = null
   const primaryCur =
     summaryByCurrency.length === 1
       ? summaryByCurrency[0]
-      : {
-          currencyCode: mixedCurrencies ? "MIXED" : (policy.currency || "USD").toUpperCase(),
-          totalGrossCents: 0,
-          totalDiscountCents: 0,
-          totalTaxCents: 0,
-          totalBilledCents: 0,
-          totalCreditCents: 0,
-          totalGrandTotalCents: 0,
-          totalFeeCents: 0,
-          totalNetEarningsCents: 0,
-          monthlyExposureCents: 0,
-        };
+      : mixedCurrencies
+        ? {
+            currencyCode: "MIXED",
+            totalGrossCents: null,
+            totalDiscountCents: null,
+            totalTaxCents: null,
+            totalBilledCents: null,
+            totalCreditCents: null,
+            totalGrandTotalCents: null,
+            totalFeeCents: null,
+            totalNetEarningsCents: null,
+            monthlyExposureCents: null,
+          }
+        : {
+            currencyCode: (policy.currency || "USD").toUpperCase(),
+            totalGrossCents: 0,
+            totalDiscountCents: 0,
+            totalTaxCents: 0,
+            totalBilledCents: 0,
+            totalCreditCents: 0,
+            totalGrandTotalCents: 0,
+            totalFeeCents: 0,
+            totalNetEarningsCents: 0,
+            monthlyExposureCents: 0,
+          };
 
   const summary = {
     currency: primaryCur.currencyCode,

@@ -1,6 +1,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 import { discoverConnectors } from "./gateway/discovery.mjs";
@@ -198,12 +199,21 @@ function reapplyExceptionsToRun(run) {
   const updated = {
     ...run,
     findings,
+    // Mark any prior Box publish superseded whenever exception triage changes pack content
+    boxPublishResult: run.boxPublishResult
+      ? {
+          ...run.boxPublishResult,
+          status: "superseded",
+          supersededAt: new Date().toISOString(),
+          supersededReason: "Exception ledger changed after publish; re-publish to archive updated pack.",
+        }
+      : null,
     summary: {
       ...run.summary,
       escalatedCount: escalated.length,
       suppressedCount: suppressed.length,
       monthlyExposureCents: run.summary?.mixedCurrencies
-        ? 0
+        ? null
         : escalated.reduce((a, f) => a + (f.monthlyExposureCents || 0), 0),
       ...(byCurrency ? { byCurrency } : {}),
     },
@@ -431,8 +441,15 @@ const server = http.createServer(async (req, res) => {
         }
 
         const files = buildEvidencePack(latestRun);
-        // Authoritative deterministic folder per run ID so retries resume idempotently
-        const runFolderName = `pesut-${latestRun.runId}`;
+        // Content-addressed folder per run + pack hash: identical retries reuse verified files
+        // idempotently, while changed pack content (e.g. after exception triage) writes cleanly
+        // to a fresh content-addressed folder and never certifies stale Box content.
+        const packDigest = crypto
+          .createHash("sha256")
+          .update(files.map((f) => `${f.fileName}:${f.content}`).join("\n---\n"), "utf8")
+          .digest("hex")
+          .slice(0, 8);
+        const runFolderName = `pesut-${latestRun.runId}-${packDigest}`;
 
         try {
           const publishResult = await box.publishAuditPack({
@@ -440,12 +457,14 @@ const server = http.createServer(async (req, res) => {
             runFolderName,
             files,
           });
+          publishResult.packDigest = packDigest;
 
           latestRun.boxPublishResult = publishResult;
           latestRun.telemetry = [...(latestRun.telemetry || []), ...(publishResult.telemetry || [])];
           store.saveAuditRun(latestRun);
           store.logAction("BOX_PACK_PUBLISHED", latestRun.runId, {
             status: publishResult.status,
+            packDigest,
             runFolderPath: publishResult.runFolderPath,
             fileIds: publishResult.files.map((f) => ({ name: f.fileName, id: f.fileId })),
           });
@@ -457,18 +476,21 @@ const server = http.createServer(async (req, res) => {
           });
         } catch (err) {
           if (err?.partialResult) {
+            err.partialResult.packDigest = packDigest;
             latestRun.boxPublishResult = err.partialResult;
             latestRun.telemetry = [...(latestRun.telemetry || []), ...(err.partialResult.telemetry || [])];
             store.saveAuditRun(latestRun);
             store.logAction("BOX_PACK_PARTIAL_OR_FAILED", latestRun.runId, {
               status: err.partialResult.status,
+              packDigest,
               runFolderPath: err.partialResult.runFolderPath,
               uploadedCount: err.partialResult.files.length,
               failedFile: err.partialResult.failedFile,
             });
-            return sendJson(res, 502, {
+            const httpStatus = err.statusCode === 409 ? 409 : 502;
+            return sendJson(res, httpStatus, {
               ok: false,
-              error: `Box publish ${err.partialResult.status}: uploaded ${err.partialResult.files.length}/${err.partialResult.expectedCount} files before failing on ${err.partialResult.failedFile?.fileName}. Retry to resume in the same folder.`,
+              error: `Box publish ${err.partialResult.status}: uploaded ${err.partialResult.files.length}/${err.partialResult.expectedCount} files before failing on ${err.partialResult.failedFile?.fileName}.`,
               publishResult: err.partialResult,
               latestRun,
             });
