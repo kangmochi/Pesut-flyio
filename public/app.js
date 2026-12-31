@@ -89,7 +89,8 @@ function esc(str) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function showAlert(msg, isError = false) {
@@ -108,9 +109,14 @@ let pendingException = null;
 let packFiles = [];
 
 async function initConsolePage() {
-  const res = await fetch("/api/state");
-  currentState = await res.json();
-  renderConsoleState();
+  try {
+    const res = await fetch("/api/state");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    currentState = await res.json();
+    renderConsoleState();
+  } catch (err) {
+    showAlert(`Failed to load agent state: ${err.message}`, true);
+  }
 }
 
 function renderConsoleState() {
@@ -155,11 +161,17 @@ function renderConsoleState() {
       `<div class="term-line dim">  0 raw API keys on Sprite · read-only enforced<span class="cursor"></span></div>`;
   }
 
-  // Right gauge & proportions
-  const gross = Math.max(1, s.totalGrossCents || 1);
-  const netPct = Math.min(100, Math.round(((s.totalNetEarningsCents || 0) / gross) * 100));
-  const taxPct = Math.min(100, Math.round(((s.totalTaxCents || 0) / gross) * 100));
-  const feePct = Math.min(100, Math.round(((s.totalFeeCents || 0) / gross) * 100));
+  // Right gauge & proportions (relative to total customer billed: gross - discounts + tax)
+  const billedBase = Math.max(
+    1,
+    s.totalBilledCents ||
+      Math.max(0, (s.totalGrossCents || 0) - (s.totalDiscountCents || 0)) + (s.totalTaxCents || 0) ||
+      s.totalGrossCents ||
+      1
+  );
+  const netPct = Math.min(100, Math.round(((s.totalNetEarningsCents || 0) / billedBase) * 100));
+  const taxPct = Math.min(100, Math.round(((s.totalTaxCents || 0) / billedBase) * 100));
+  const feePct = Math.min(100, Math.round(((s.totalFeeCents || 0) / billedBase) * 100));
 
   setText("kpiNetBig", fmtMoney(s.totalNetEarningsCents, cur));
   setText("barNetVal", `${fmtMoney(s.totalNetEarningsCents, cur)} (${netPct}%)`);
@@ -214,14 +226,6 @@ function renderFindings(findings) {
       const suppressed = f.triageDecision === "AUTO-SUPPRESSED";
       const email = f.actionDraft?.emailDraft;
       const drawerId = `draft-${idx}`;
-      const exPayload = esc(
-        JSON.stringify({
-          fingerprint: f.fingerprint,
-          ruleId: f.ruleId,
-          customerEmail: f.customerEmail,
-          title: f.title,
-        })
-      );
 
       return `
         <article class="glass glass-edge finding-card ${suppressed ? "suppressed" : ""}">
@@ -255,13 +259,13 @@ function renderFindings(findings) {
             suppressed && f.exception
               ? `<div class="ex-item">
                    <div><span class="mono" style="color:var(--indigo-100)">LEARNED EXCEPTION:</span> "${esc(f.exception.reason)}"</div>
-                   <button class="btn-outline btn-sm" onclick="revokeException('${esc(f.fingerprint)}')">Revoke</button>
+                   <button class="btn-outline btn-sm" data-action="revoke-exception" data-fp="${esc(f.fingerprint)}">Revoke</button>
                  </div>`
               : `<div class="finding-foot">
-                   <button class="btn-outline btn-sm" onclick="toggleDraft('${drawerId}')">
+                   <button class="btn-outline btn-sm" data-action="toggle-draft" data-drawer="${drawerId}">
                      Inspect Action Queue (${(f.actionDraft?.steps || []).length} steps${email ? " + email draft" : ""})
                    </button>
-                   <button class="btn-solid btn-sm" onclick="openExceptionModal(${exPayload})">
+                   <button class="btn-solid btn-sm" data-action="open-exception" data-finding-idx="${idx}">
                      Approve Exception
                    </button>
                  </div>
@@ -276,7 +280,7 @@ function renderFindings(findings) {
                        ? `<div class="email-box">
                             <div class="finding-foot">
                               <span class="mono" style="font-size:11px;color:var(--indigo-100)">DRAFT FOLLOW-UP · TO: ${esc(email.to)}</span>
-                              <button class="btn-outline btn-sm" onclick='copyText(${JSON.stringify(email.body)})'>Copy Draft</button>
+                              <button class="btn-outline btn-sm" data-action="copy-draft" data-finding-idx="${idx}">Copy Draft</button>
                             </div>
                             <div style="font-weight:600;color:var(--fg)">Subject: ${esc(email.subject)}</div>
                             <pre class="email-pre">${esc(email.body)}</pre>
@@ -329,7 +333,7 @@ function renderExceptions(exceptions) {
           <div class="mono" style="font-size:11px;color:var(--indigo-100)">${esc(ex.ruleId)} · ${esc(ex.customerEmail || ex.fingerprint)}</div>
           <div style="margin-top:4px;color:var(--fg)">"${esc(ex.reason)}"</div>
         </div>
-        <button class="btn-outline btn-sm" onclick="revokeException('${esc(ex.fingerprint)}')">Revoke</button>
+        <button class="btn-outline btn-sm" data-action="revoke-exception" data-fp="${esc(ex.fingerprint)}">Revoke</button>
       </div>`
     )
     .join("");
@@ -416,29 +420,35 @@ window.submitException = async function () {
   if (!pendingException) return;
   const reason = document.getElementById("exReasonInput")?.value.trim() || "";
   if (!reason) return showAlert("Please enter a short reason.", true);
-  const res = await fetch("/api/exceptions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...pendingException, reason }),
-  });
-  const data = await res.json();
-  if (res.ok) {
+  try {
+    const res = await fetch("/api/exceptions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...pendingException, reason }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     currentState.latestRun = data.latestRun;
     currentState.exceptions = data.exceptions;
     window.closeExceptionModal();
     renderConsoleState();
     showAlert("Exception saved to SQLite memory — Pesut now auto-suppresses this finding.");
+  } catch (err) {
+    showAlert(`Failed to save exception: ${err.message}`, true);
   }
 };
 
 window.revokeException = async function (fp) {
-  const res = await fetch(`/api/exceptions/${encodeURIComponent(fp)}`, { method: "DELETE" });
-  const data = await res.json();
-  if (res.ok) {
+  try {
+    const res = await fetch(`/api/exceptions/${encodeURIComponent(fp)}`, { method: "DELETE" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     currentState.latestRun = data.latestRun;
     currentState.exceptions = data.exceptions;
     renderConsoleState();
     showAlert("Exception revoked — Pesut re-escalated this finding.");
+  } catch (err) {
+    showAlert(`Failed to revoke exception: ${err.message}`, true);
   }
 };
 
@@ -451,7 +461,7 @@ window.openPackPreview = async function () {
     const tabs = document.getElementById("packTabs");
     if (tabs) {
       tabs.innerHTML = packFiles
-        .map((f, i) => `<button class="btn-outline btn-sm" onclick="selectPackTab(${i})">${esc(f.fileName)}</button>`)
+        .map((f, i) => `<button class="btn-outline btn-sm" data-action="select-pack-tab" data-tab-idx="${i}">${esc(f.fileName)}</button>`)
         .join("");
     }
     window.selectPackTab(0);
@@ -475,9 +485,14 @@ window.closePackPreview = function () {
    ========================================================================== */
 
 async function initProofPage() {
-  const res = await fetch("/api/proof");
-  const data = await res.json();
-  renderProofPage(data);
+  try {
+    const res = await fetch("/api/proof");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    renderProofPage(data);
+  } catch (err) {
+    setText("readOnlyStatus", `LOAD ERROR: ${err.message}`);
+  }
 }
 
 function renderProofPage(data) {
@@ -594,6 +609,37 @@ function setWidth(id, val) {
   const el = document.getElementById(id);
   if (el) el.style.width = val;
 }
+
+/* Delegated safe click handler (zero inline JS interpolation) */
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-action]");
+  if (!btn) return;
+  const action = btn.dataset.action;
+
+  if (action === "toggle-draft") {
+    window.toggleDraft(btn.dataset.drawer);
+  } else if (action === "open-exception") {
+    const idx = Number(btn.dataset.findingIdx);
+    const f = currentState?.latestRun?.findings?.[idx];
+    if (f) {
+      window.openExceptionModal({
+        fingerprint: f.fingerprint,
+        ruleId: f.ruleId,
+        customerEmail: f.customerEmail,
+        title: f.title,
+      });
+    }
+  } else if (action === "copy-draft") {
+    const idx = Number(btn.dataset.findingIdx);
+    const body = currentState?.latestRun?.findings?.[idx]?.actionDraft?.emailDraft?.body;
+    if (body) window.copyText(body);
+  } else if (action === "revoke-exception") {
+    const fp = btn.dataset.fp;
+    if (fp) window.revokeException(fp);
+  } else if (action === "select-pack-tab") {
+    window.selectPackTab(Number(btn.dataset.tabIdx));
+  }
+});
 
 /* Boot */
 document.addEventListener("DOMContentLoaded", () => {

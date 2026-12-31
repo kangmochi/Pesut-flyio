@@ -7,7 +7,7 @@ import path from "node:path";
 import { runPesutAudit } from "../src/agent/engine.mjs";
 import { buildEvidencePack } from "../src/agent/pack.mjs";
 import { AgentStore } from "../src/agent/store.mjs";
-import { runZeroSecretAudit } from "../src/agent/proof.mjs";
+import { runZeroSecretAudit, summarizeLatency } from "../src/agent/proof.mjs";
 
 const SAMPLE_POLICY = {
   currency: "USD",
@@ -174,7 +174,59 @@ test("Persistent Learning: approving Eve exception auto-suppresses on next run",
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test("Zero-Secret Audit passes on Pesut source repository", () => {
+test("Zero-Secret Audit passes on Pesut source repository including public/", () => {
   const sec = runZeroSecretAudit(process.cwd());
   assert.equal(sec.passed, true, `Unexpected secret hits: ${JSON.stringify(sec)}`);
+  assert.ok(sec.filesScanned >= 18, `Expected public/ files included in scan, got ${sec.filesScanned}`);
+});
+
+test("Telemetry latency classifies Box /upload/files/content separately from Paddle", () => {
+  const stats = summarizeLatency([
+    { source: "paddle", endpoint: "/transactions?per_page=100", latencyMs: 120, ok: true },
+    { endpoint: "/customers?per_page=100", latencyMs: 100, ok: true },
+    { endpoint: "/2.0/folders/0/items", latencyMs: 180, ok: true },
+    { endpoint: "/upload/files/content", latencyMs: 810, ok: true },
+    { source: "box", endpoint: "/upload/files/content", latencyMs: 750, ok: true },
+  ]);
+  assert.equal(stats.paddle.count, 2);
+  assert.equal(stats.paddle.p95Ms, 120);
+  assert.equal(stats.box.count, 3);
+  assert.equal(stats.box.p95Ms, 810);
+});
+
+test("Accounting invariant with discounts & CSV formula injection neutralization", () => {
+  const discountedSnap = {
+    ...SAMPLE_SNAPSHOT,
+    completedTransactions: [
+      {
+        id: "txn_disc",
+        countryCode: "DE",
+        currencyCode: "USD",
+        subtotalCents: 8319,
+        discountCents: 4160,
+        taxCents: 791,
+        totalCents: 4950,
+        feeCents: 298,
+        earningsCents: 3861,
+        taxRates: [{ taxRate: "0.19" }],
+      },
+    ],
+  };
+  const run = runPesutAudit({
+    snapshot: discountedSnap,
+    policy: SAMPLE_POLICY,
+    policyMeta: { fileName: "pricing-policy.json", sha256: "abc123" },
+    now: new Date("2026-12-31T00:00:00Z"),
+  });
+  assert.equal(run.summary.totalGrossCents, 8319);
+  assert.equal(run.summary.totalDiscountCents, 4160);
+  assert.equal(run.summary.totalTaxCents, 791);
+  assert.equal(run.summary.totalBilledCents, 4950);
+  assert.equal(run.summary.totalGrossCents - run.summary.totalDiscountCents + run.summary.totalTaxCents, run.summary.totalBilledCents);
+  assert.equal(run.taxByCountry[0].effectiveTaxRatePct, 19.02);
+
+  // Inject formula-like title to ensure CSV output neutralizes it
+  run.findings[0].title = "=CMD|' /C calc'!A0";
+  const csv = buildEvidencePack(run).find((f) => f.fileName === "findings.csv").content;
+  assert.ok(csv.includes("'=CMD|"), "Expected CSV formula cell to be neutralized with leading apostrophe");
 });

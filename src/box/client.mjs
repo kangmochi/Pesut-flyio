@@ -99,14 +99,14 @@ export class BoxClient {
   async fetchPricingPolicy({ folderName = "Billing-Policies", fileName = "pricing-policy.json" } = {}) {
     const telemetry = [];
     const { folder, latencyMs: folderMs } = await this.findFolderByName(folderName, "0");
-    telemetry.push({ endpoint: `/2.0/folders/0/items`, method: "GET", status: 200, latencyMs: folderMs, ok: true });
+    telemetry.push({ source: "box", endpoint: `/2.0/folders/0/items`, method: "GET", status: 200, latencyMs: folderMs, ok: true });
 
     if (!folder) {
       throw new Error(`Box folder "/${folderName}" not found. Create it in Box root and upload ${fileName}.`);
     }
 
     const { entries, latencyMs: listMs } = await this.listFolder(folder.id);
-    telemetry.push({ endpoint: `/2.0/folders/${folder.id}/items`, method: "GET", status: 200, latencyMs: listMs, ok: true });
+    telemetry.push({ source: "box", endpoint: `/2.0/folders/${folder.id}/items`, method: "GET", status: 200, latencyMs: listMs, ok: true });
 
     const file = entries.find(
       (e) => e.type === "file" && String(e.name).toLowerCase() === String(fileName).toLowerCase()
@@ -119,6 +119,7 @@ export class BoxClient {
       rawResponse: true,
     });
     telemetry.push({
+      source: "box",
       endpoint: `/2.0/files/${file.id}/content`,
       method: "GET",
       status: dl.status,
@@ -217,10 +218,10 @@ export class BoxClient {
   async publishAuditPack({ rootFolderName = "Billing-Audits", runFolderName, files }) {
     const telemetry = [];
     const rootRes = await this.ensureFolder(rootFolderName, "0");
-    telemetry.push({ endpoint: `ensureFolder(${rootFolderName})`, method: "POST/GET", status: 200, latencyMs: rootRes.latencyMs, ok: true });
+    telemetry.push({ source: "box", endpoint: `ensureFolder(${rootFolderName})`, method: "POST/GET", status: 200, latencyMs: rootRes.latencyMs, ok: true });
 
     const subRes = await this.ensureFolder(runFolderName, rootRes.folder.id);
-    telemetry.push({ endpoint: `ensureFolder(${runFolderName})`, method: "POST/GET", status: 200, latencyMs: subRes.latencyMs, ok: true });
+    telemetry.push({ source: "box", endpoint: `ensureFolder(${runFolderName})`, method: "POST/GET", status: 200, latencyMs: subRes.latencyMs, ok: true });
 
     const uploadedFiles = [];
     for (const f of files) {
@@ -231,6 +232,7 @@ export class BoxClient {
         contentType: f.contentType,
       });
       telemetry.push({
+        source: "box",
         endpoint: res.endpointUsed,
         method: "POST",
         status: res.status,

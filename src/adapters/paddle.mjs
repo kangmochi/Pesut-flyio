@@ -63,6 +63,7 @@ export class PaddleAdapter extends BillingAdapter {
     for (let page = 0; page < maxPages && nextPath; page++) {
       const resp = await this._request(nextPath);
       telemetry.push({
+        source: "paddle",
         endpoint: nextPath,
         method: "GET",
         status: resp.status,

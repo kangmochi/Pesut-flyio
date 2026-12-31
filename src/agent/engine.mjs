@@ -290,7 +290,9 @@ export function runPesutAudit({ snapshot, policy, policyMeta, previousRun = null
   // ---------------------------------------------------------------------------
   const byCountry = new Map();
   let totalGrossCents = 0;
+  let totalDiscountCents = 0;
   let totalTaxCents = 0;
+  let totalBilledCents = 0;
   let totalFeeCents = 0;
   let totalNetEarningsCents = 0;
   let feePendingCount = 0;
@@ -332,7 +334,9 @@ export function runPesutAudit({ snapshot, policy, policyMeta, previousRun = null
     bucket.transactionIds.push(txn.id);
 
     totalGrossCents += txn.subtotalCents || 0;
+    totalDiscountCents += txn.discountCents || 0;
     totalTaxCents += txn.taxCents || 0;
+    totalBilledCents += txn.totalCents || Math.max(0, (txn.subtotalCents || 0) - (txn.discountCents || 0)) + (txn.taxCents || 0);
   }
 
   const taxByCountry = [...byCountry.values()]
@@ -369,7 +373,9 @@ export function runPesutAudit({ snapshot, policy, policyMeta, previousRun = null
     completedTransactionsScanned: (snapshot.completedTransactions || []).length,
     countriesObserved: taxByCountry.length,
     totalGrossCents,
+    totalDiscountCents,
     totalTaxCents,
+    totalBilledCents,
     totalFeeCents,
     totalNetEarningsCents,
     feePendingCount,

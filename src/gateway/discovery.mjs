@@ -160,14 +160,14 @@ function applyDiscovered(target, items, source) {
       !target.paddle.url &&
       (item.provider === "custom_api" || blob.includes("paddle"))
     ) {
-      if (url) {
+      if (url && isGatewayUrl(url)) {
         target.paddle.url = normalizeUrl(url);
         target.paddle.id = id;
         target.paddle.source = source;
       }
     }
     if (!target.box.url && (item.provider === "box" || blob.includes("api.box.com"))) {
-      if (url) {
+      if (url && isGatewayUrl(url)) {
         target.box.url = normalizeUrl(url);
         target.box.id = id;
         target.box.source = source;

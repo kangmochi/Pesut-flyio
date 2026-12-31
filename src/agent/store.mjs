@@ -20,7 +20,7 @@ export class AgentStore {
       runs: [],
       exceptions: {},
       actionLogs: [],
-      proofCache: null,
+      kvMeta: {},
     };
   }
 
@@ -253,7 +253,8 @@ export class AgentStore {
         .run(key, JSON.stringify(value), now);
       return;
     }
-    if (key === "proof_cache") this.state.proofCache = value;
+    if (!this.state.kvMeta) this.state.kvMeta = {};
+    this.state.kvMeta[key] = value;
     this._flushJson();
   }
 
@@ -262,8 +263,7 @@ export class AgentStore {
       const row = this.db.prepare(`SELECT value_json FROM kv_meta WHERE key = ?`).get(key);
       return row ? JSON.parse(row.value_json) : null;
     }
-    if (key === "proof_cache") return this.state.proofCache;
-    return null;
+    return this.state.kvMeta?.[key] ?? null;
   }
 
   close() {

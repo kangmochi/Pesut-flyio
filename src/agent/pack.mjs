@@ -27,7 +27,9 @@ export function buildEvidencePack(run) {
     `| --- | --- |`,
     `| Completed Transactions Scanned | ${s.completedTransactionsScanned} across ${s.countriesObserved} country(ies) |`,
     `| Gross Subtotal | ${formatMoney(s.totalGrossCents, cur)} |`,
+    `| Discounts Applied | -${formatMoney(s.totalDiscountCents || 0, cur)} |`,
     `| Global Digital Tax Collected (MoR) | ${formatMoney(s.totalTaxCents, cur)} |`,
+    `| Total Customer Billed (Gross − Discounts + Tax) | ${formatMoney(s.totalBilledCents ?? Math.max(0, (s.totalGrossCents || 0) - (s.totalDiscountCents || 0)) + (s.totalTaxCents || 0), cur)} |`,
     `| Paddle Fees | ${formatMoney(s.totalFeeCents, cur)} |`,
     `| **Net Earnings** | **${formatMoney(s.totalNetEarningsCents, cur)}** |`,
     `| Escalated Billing Risks | ${s.escalatedCount} (${formatMoney(s.monthlyExposureCents, cur)}/mo exposure) |`,
@@ -159,7 +161,11 @@ export function buildEvidencePack(run) {
 }
 
 function csvEscape(val) {
-  const s = String(val ?? "");
+  let s = String(val ?? "");
+  // Neutralize spreadsheet formula injection (=, +, -, @, tab, CR)
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
   if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
   return s;
 }

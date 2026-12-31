@@ -45,7 +45,7 @@ export function runZeroSecretAudit(projectRoot = process.cwd()) {
       return;
     }
     for (const entry of entries) {
-      if ([".git", "node_modules", "data", "public"].includes(entry.name)) continue;
+      if ([".git", "node_modules", "data"].includes(entry.name)) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(full);
@@ -84,7 +84,11 @@ export function summarizeLatency(telemetry = []) {
   for (const t of telemetry) {
     const ms = Number(t.latencyMs);
     if (!Number.isFinite(ms)) continue;
-    if (String(t.endpoint || "").includes("/2.0/") || String(t.endpoint || "").includes("Folder")) {
+    const ep = String(t.endpoint || "");
+    const isBox =
+      t.source === "box" ||
+      (!t.source && (ep.includes("/2.0/") || ep.includes("Folder") || ep.includes("/upload/")));
+    if (isBox) {
       bySource.box.push({ ms, ok: Boolean(t.ok) });
     } else {
       bySource.paddle.push({ ms, ok: Boolean(t.ok) });
@@ -95,7 +99,7 @@ export function summarizeLatency(telemetry = []) {
     if (!arr.length) return { count: 0, successRatePct: null, p50Ms: null, p95Ms: null };
     const sorted = arr.map((x) => x.ms).sort((a, b) => a - b);
     const okCount = arr.filter((x) => x.ok).length;
-    const pct = (p) => sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * p))];
+    const pct = (p) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * p) - 1))];
     return {
       count: arr.length,
       successRatePct: Number(((okCount / arr.length) * 100).toFixed(1)),
