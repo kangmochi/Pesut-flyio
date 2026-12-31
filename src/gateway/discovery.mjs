@@ -26,10 +26,10 @@ export async function discoverConnectors() {
     errors: [],
   };
 
-  // 1. Try `sprite-env connectors list` or `find` inside Fly.io Sprite
+  // 1. Try `sprite-env connectors list --json` inside Fly.io Sprite
   if (!result.paddle.url || !result.box.url) {
     try {
-      const { stdout } = await execFileAsync("sprite-env", ["connectors", "list"], {
+      const { stdout } = await execFileAsync("sprite-env", ["connectors", "list", "--json"], {
         timeout: 4000,
       });
       const parsed = parseConnectorCliOutput(stdout);
@@ -119,7 +119,9 @@ function parseConnectorCliOutput(stdout) {
   if (!text) return [];
   try {
     const parsed = JSON.parse(text);
-    return Array.isArray(parsed) ? parsed : parsed.connectors || parsed.data || [];
+    if (Array.isArray(parsed)) return parsed;
+    if (Array.isArray(parsed.connections)) return parsed.connections;
+    return parsed.connectors || parsed.data || [];
   } catch {
     // Line-based table fallback
     const items = [];
@@ -141,17 +143,20 @@ function parseConnectorCliOutput(stdout) {
 function applyDiscovered(target, items, source) {
   for (const item of items) {
     const blob = JSON.stringify(item).toLowerCase();
-    const url = item.gateway_url || item.url || item.endpoint || "";
+    const url = item.gateway_base_url || item.gateway_url || item.url || item.endpoint || "";
     const id = item.id || item.connector_id || extractIdFromUrl(url);
 
-    if (!target.paddle.url && (blob.includes("paddle") || blob.includes("custom_api"))) {
+    if (
+      !target.paddle.url &&
+      (item.provider === "custom_api" || blob.includes("paddle"))
+    ) {
       if (url) {
         target.paddle.url = normalizeUrl(url);
         target.paddle.id = id;
         target.paddle.source = source;
       }
     }
-    if (!target.box.url && blob.includes("box")) {
+    if (!target.box.url && (item.provider === "box" || blob.includes("api.box.com"))) {
       if (url) {
         target.box.url = normalizeUrl(url);
         target.box.id = id;

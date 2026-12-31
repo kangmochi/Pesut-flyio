@@ -163,17 +163,17 @@ export class BoxClient {
     const blob = new Blob([content], { type: contentType });
     form.append("file", blob, fileName);
 
-    // Fly.io Box gateway routes upload.box.com under `/upload/api/2.0/files/content` or `/api/2.0/files/content`
-    // depending on connector version. Try configured uploadBaseUrl first, then gateway paths.
+    // Fly.io Box gateway routes upload.box.com under `/upload/files/content`
+    // (attributes field must precede file field; 50 MiB max).
     const candidates = [];
     if (this.uploadBaseUrl) {
+      candidates.push({ base: this.uploadBaseUrl, path: "/upload/files/content" });
       candidates.push({ base: this.uploadBaseUrl, path: "/api/2.0/files/content" });
-      candidates.push({ base: this.uploadBaseUrl, path: "/2.0/files/content" });
     }
     candidates.push(
+      { base: this.gatewayBaseUrl, path: "/upload/files/content" },
       { base: this.gatewayBaseUrl, path: "/upload/api/2.0/files/content" },
-      { base: this.gatewayBaseUrl, path: "/api/2.0/files/content" },
-      { base: this.gatewayBaseUrl, path: "/2.0/files/content" }
+      { base: this.gatewayBaseUrl, path: "/api/2.0/files/content" }
     );
 
     let lastError = null;
