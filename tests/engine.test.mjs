@@ -510,6 +510,34 @@ test("F-06: Zero-Secret Audit catches BOX_CLIENT_SECRET/XDG_SESSION_TOKEN, .env 
   const missing = runZeroSecretAudit(path.join(os.tmpdir(), "pesut-does-not-exist-xyz"));
   assert.equal(missing.passed, false);
   assert.equal(missing.incomplete, true);
+
+  // Symlink regression test: a .env symlink pointing to an external credential MUST fail closed
+  const symRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pesut-sym-root-"));
+  const extDir = fs.mkdtempSync(path.join(os.tmpdir(), "pesut-sym-ext-"));
+  const extSecret = path.join(extDir, "secret.env");
+  fs.writeFileSync(path.join(symRoot, "safe.txt"), "hello\n", "utf8");
+  fs.writeFileSync(extSecret, `KEY=${fakeKey}\n`, "utf8");
+  let symlinkCreated = false;
+  try {
+    fs.symlinkSync(extSecret, path.join(symRoot, ".env"));
+    symlinkCreated = true;
+  } catch {
+    // Windows without Developer Mode may forbid file symlinks; try directory junction fallback so test runs everywhere
+    try {
+      fs.symlinkSync(extDir, path.join(symRoot, "linked-dir"), "junction");
+      symlinkCreated = true;
+    } catch {
+      symlinkCreated = false;
+    }
+  }
+  if (symlinkCreated) {
+    const symRes = runZeroSecretAudit(symRoot, { NODE_ENV: "test" });
+    assert.equal(symRes.passed, false, "Symlink must NEVER pass zero-secret audit");
+    assert.equal(symRes.incomplete, true, "Symlink must mark scan incomplete");
+    assert.ok(symRes.scanErrors.length >= 1, "Symlink must record at least one scanError");
+  }
+  fs.rmSync(symRoot, { recursive: true, force: true });
+  fs.rmSync(extDir, { recursive: true, force: true });
 });
 
 test("F-07: Read-only probe rejects generic/header-only gateway 403 and requires full Paddle JSON error envelope", async () => {

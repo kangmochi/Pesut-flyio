@@ -67,7 +67,31 @@ export function runZeroSecretAudit(projectRoot = process.cwd(), env = process.en
     for (const entry of entries) {
       if ([".git", "node_modules", "data"].includes(entry.name)) continue;
       const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
+      if (entry.isSymbolicLink()) {
+        const rel = path.relative(projectRoot, full);
+        scanErrors.push({
+          path: rel,
+          error: "Symbolic link detected; refusing to certify zero-secret pass across symlink boundary",
+        });
+        // Also inspect readable non-binary file targets so secret hits are surfaced explicitly
+        try {
+          const stat = fs.statSync(full);
+          if (stat.isFile() && !BINARY_FILE_EXT_REGEX.test(entry.name) && stat.size <= MAX_SCAN_BYTES) {
+            filesScanned += 1;
+            const text = fs.readFileSync(full, "utf8");
+            for (const pat of SECRET_PATTERNS) {
+              if (pat.regex.test(text)) {
+                fileHits.push({
+                  file: rel,
+                  reason: `Matched ${pat.name}`,
+                });
+              }
+            }
+          }
+        } catch (err) {
+          scanErrors.push({ path: rel, error: `Unreadable symlink target: ${err.message}` });
+        }
+      } else if (entry.isDirectory()) {
         walk(full);
       } else if (entry.isFile() && !BINARY_FILE_EXT_REGEX.test(entry.name)) {
         try {
@@ -92,6 +116,11 @@ export function runZeroSecretAudit(projectRoot = process.cwd(), env = process.en
         } catch (err) {
           scanErrors.push({ path: path.relative(projectRoot, full), error: err.message });
         }
+      } else if (!entry.isFile() && !BINARY_FILE_EXT_REGEX.test(entry.name)) {
+        scanErrors.push({
+          path: path.relative(projectRoot, full),
+          error: "Unsupported non-regular filesystem entry; refusing to certify zero-secret pass",
+        });
       }
     }
   };
