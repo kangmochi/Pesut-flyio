@@ -216,9 +216,29 @@ export class PaddleAdapter extends BillingAdapter {
     const completedTransactions = txnsRes.items.map((t) => {
       const orig = t.details?.totals || {};
       const adj = t.details?.adjusted_totals || null;
+
+      const origSubtotal = toNullableInt(orig.subtotal) ?? 0;
+      const origDiscount = toNullableInt(orig.discount) ?? 0;
+      const origTax = toNullableInt(orig.tax) ?? 0;
+      const origTotal = toNullableInt(orig.total) ?? Math.max(0, origSubtotal - origDiscount) + origTax;
+      const creditCents = toNullableInt(orig.credit) ?? 0;
+      const grandTotalCents = toNullableInt(orig.grand_total) ?? Math.max(0, origTotal - creditCents);
+      const origFee = toNullableInt(orig.fee);
+      const origEarnings = toNullableInt(orig.earnings);
+
+      // Paddle populates `details.adjusted_totals` even on unadjusted completed transactions
+      // (with subtotal already net of discount and no discount field). Treat a transaction as
+      // actually adjusted ONLY when adjusted totals differ from original totals/tax/fee/earnings.
+      const adjTotal = adj ? toNullableInt(adj.total) : null;
+      const adjTax = adj ? toNullableInt(adj.tax) : null;
+      const adjFee = adj ? toNullableInt(adj.fee) : null;
+      const adjEarnings = adj ? toNullableInt(adj.earnings) : null;
       const hasAdjustments = Boolean(
         adj &&
-          (adj.total !== undefined || adj.earnings !== undefined || adj.subtotal !== undefined)
+          ((adjTotal !== null && adjTotal !== origTotal) ||
+            (adjEarnings !== null && origEarnings !== null && adjEarnings !== origEarnings) ||
+            (adjTax !== null && adjTax !== origTax) ||
+            (adjFee !== null && origFee !== null && adjFee !== origFee))
       );
       const effective = hasAdjustments ? adj : orig;
 
@@ -232,13 +252,6 @@ export class PaddleAdapter extends BillingAdapter {
         totalCents: toNullableInt(r.totals?.total),
         taxCents: toNullableInt(r.totals?.tax),
       }));
-
-      const origSubtotal = toNullableInt(orig.subtotal) ?? 0;
-      const origDiscount = toNullableInt(orig.discount) ?? 0;
-      const origTax = toNullableInt(orig.tax) ?? 0;
-      const origTotal = toNullableInt(orig.total) ?? Math.max(0, origSubtotal - origDiscount) + origTax;
-      const creditCents = toNullableInt(orig.credit) ?? 0;
-      const grandTotalCents = toNullableInt(orig.grand_total) ?? Math.max(0, origTotal - creditCents);
 
       const effSubtotal = toNullableInt(effective.subtotal) ?? origSubtotal;
       const effDiscount = hasAdjustments ? (toNullableInt(adj.discount) ?? 0) : origDiscount;

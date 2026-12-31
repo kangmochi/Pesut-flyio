@@ -306,6 +306,31 @@ test("F-02: Paddle adjusted_totals, credit, and grand_total are preserved (no ov
   assert.equal(run.summary.adjustedTransactionsCount, 1);
   assert.equal(run.summary.totalBilledCents, 10892);
   assert.equal(run.summary.totalNetEarningsCents, 9448);
+
+  // Unadjusted discounted transaction where Paddle still echoes adjusted_totals with identical total/earnings
+  adapter._request = async (p) => {
+    if (p.startsWith("/transactions")) {
+      return {
+        ok: true, status: 200, latencyMs: 5, requestId: "req_unadj",
+        data: {
+          data: [{
+            id: "txn_de_disc", customer_id: "ctm_1", status: "completed", currency_code: "USD",
+            address: { country_code: "DE" },
+            details: {
+              totals: { subtotal: "8319", discount: "4160", tax: "791", total: "4950", fee: "298", earnings: "3861", currency_code: "USD" },
+              adjusted_totals: { subtotal: "4159", tax: "791", total: "4950", fee: "298", earnings: "3861", currency_code: "USD" },
+            },
+          }],
+          meta: { pagination: { has_more: false } },
+        },
+      };
+    }
+    return { ok: true, status: 200, latencyMs: 5, requestId: "req_ok", data: { data: [], meta: { pagination: { has_more: false } } } };
+  };
+  const snap2 = await adapter.fetchSnapshot();
+  assert.equal(snap2.completedTransactions[0].hasAdjustments, false);
+  assert.equal(snap2.completedTransactions[0].subtotalCents, 8319);
+  assert.equal(snap2.completedTransactions[0].discountCents, 4160);
 });
 
 test("F-03: Mixed USD and EUR transactions in same country are never summed", () => {
