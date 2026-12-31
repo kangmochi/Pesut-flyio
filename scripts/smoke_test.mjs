@@ -64,7 +64,7 @@ async function main() {
       const pol = await box.fetchPricingPolicy();
       console.log(`[5] Box Read Policy: PASS (${pol.meta.fileName}, id=${pol.meta.fileId}, ${pol.meta.bytes} bytes, sha256=${pol.meta.sha256.slice(0, 12)}...)`);
     } catch (err) {
-      console.error(`[5] Box Read Policy: FAIL — ${err.message}`);
+      console.error(`[5] Box Read Policy: FAIL (${err.message})`);
       process.exitCode = 1;
     }
 
@@ -82,7 +82,7 @@ async function main() {
       });
       console.log(`[6] Box Upload Pack: PASS (${pub.runFolderPath}, fileId=${pub.files[0]?.fileId})`);
     } catch (err) {
-      console.error(`[6] Box Upload Pack: FAIL — ${err.message}`);
+      console.error(`[6] Box Upload Pack: FAIL (${err.message})`);
       process.exitCode = 1;
     }
   } else {

@@ -47,11 +47,11 @@ flowchart LR
     GW1 -->|"GET 200 OK\nPOST /adjustments 403"| PD["sandbox-api.paddle.com\n(1:1 Paddle Billing API)"]
     S -->|"Zero-Secret Gateway\n(Download & Upload Only)"| GW2["Fly.io Box Connector\n(OAuth)"]
     GW2 --> BX1["Box: /Billing-Policies/\npricing-policy.json"]
-    GW2 --> BX2["Box: /Billing-Audits/pesut-YYYY-MM-DD/\naudit-report.md + findings.csv + evidence.json"]
+    GW2 --> BX2["Box: /Billing-Audits/pesut-<runId>-<digest>/\naudit-report.md + findings.csv + evidence.json"]
 ```
 
 - **Provider-Neutral `BillingAdapter`:** Core audit rules, tax reconciliation, exception learning, and evidence pack generation operate on normalized models (`src/adapters/base.mjs`). `PaddleAdapter` (`src/adapters/paddle.mjs`) is active live via Fly.io's `Custom API` connector; swapping `sandbox-api.paddle.com` + key to live Paddle requires zero code changes.
-- **Two-Way Box Contract:** Uses strictly supported native Box connector operations (list, download, create folder, upload new files) — no fragile dependence on Shared Links, Comments, or Webhooks.
+- **Two-Way Box Contract:** Uses strictly supported native Box connector operations (list, download, create folder, upload new files), with content-addressed folders and remote SHA-1 verification, avoiding fragile dependence on Shared Links, Comments, or Webhooks.
 
 ---
 
@@ -68,12 +68,13 @@ Visit **`/proof`** on the live Sprite to inspect verifiable evidence:
 
 | Verification Check | Result | Measured Evidence |
 | --- | --- | --- |
-| **Zero-Secret Sprite Audit** | **PASS** | `0` secret hits across Sprite environment variables & source files |
+| **Zero-Secret Sprite Audit** | **PASS** | `0` secret hits and `0` scan errors across `21` Sprite environment variables & `22` repository files (fail-closed on symlinks) |
 | **Paddle Server Permission Introspection (`GET /`)** | **PASS** | `caller.permissions`: 26 `.read` scopes, **`0` `.write` scopes** |
-| **Read-Only Boundary Enforcement** | **PASS** | `GET /transactions?include=address` → **`200 OK`** (`93ms`); `POST /customers` → **`403 Forbidden`**; `POST /adjustments` (refund) → **`403 Forbidden`** |
-| **End-to-End Live Agent Audit** | **PASS** | `820ms` total (4 countries US/SG/GB/DE reconciled, `0` pending fees, 3 escalated findings) |
-| **Two-Way Box Contract** | **PASS** | Read `/Billing-Policies/pricing-policy.json` (`501B`); uploaded 3-file Bookkeeping Evidence Pack (`audit-report.md`, `findings.csv`, `evidence.json`) in `767–908ms` |
+| **Read-Only Boundary Enforcement** | **PASS** | `GET /transactions?include=address` → **`200 OK`**; `POST /customers` & `POST /adjustments` (refund) → **`403 Forbidden`** (strict Paddle JSON error envelope verified) |
+| **End-to-End Live Agent Audit (Schema v3)** | **PASS** | 6 completed transactions across 4 countries (US/SG/GB/DE): `$353.59` gross, `-$41.60` discounts, `+$32.51` tax, `$344.50` billed, `$20.23` fees, **`$291.76` net (`85%`)** |
+| **Two-Way Box Contract** | **PASS** | Read `/Billing-Policies/pricing-policy.json` (`501B`); uploaded SHA-1-verified 3-file Bookkeeping Evidence Pack (`audit-report.md`, `findings.csv`, `evidence.json`) with idempotent retries |
 | **Sprite Checkpoint / Restore Rollback** | **PASS** | Checkpoint `v1` restored mutated marker file in **`3,063ms`** |
+| **Deterministic Unit & Regression Suite** | **PASS** | `13/13` tests passing (`npm test`) covering adjusted totals, multi-currency isolation, cycle/seat math, fail-closed pagination, symlink secret audit, and Box SHA-1 conflict checks |
 
 > **Production Parity:** Pesut connects directly to Paddle's real API (`sandbox-api.paddle.com`) through Fly.io's `Custom API` connector with zero hardcoded mock data. Pointing the Fly.io connector to `https://api.paddle.com` with a live read-only key switches Pesut to live production with **zero code changes**.
 
@@ -106,9 +107,9 @@ npm start
 ```bash
 # Create Sprite and register persistent HTTP service
 fly sprites create --skip-console pesut
-fly sprites exec -s pesut -- git clone https://github.com/kangmochi/Pesut-flyio.git /app
-fly sprites exec -s pesut -- bash -c "cd /app && node scripts/smoke_test.mjs"
-fly sprites exec -s pesut -- sprite-env service register http --port 8080 --protocol http -- node /app/src/server.mjs
+fly sprites exec -s pesut -- git clone https://github.com/kangmochi/Pesut-flyio.git /home/sprite/pesut
+fly sprites exec -s pesut -- bash -c "cd /home/sprite/pesut && node scripts/smoke_test.mjs"
+fly sprites exec -s pesut -- sprite-env service register http --port 8080 --protocol http --cwd /home/sprite/pesut -- node /home/sprite/pesut/src/server.mjs
 fly sprites url -s pesut
 ```
 
@@ -116,4 +117,4 @@ fly sprites url -s pesut
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT (see [LICENSE](LICENSE)).

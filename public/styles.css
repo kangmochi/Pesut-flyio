@@ -1,5 +1,5 @@
 /* ==========================================================================
-   PESUT — Editorial Liquid Glass × Indigo Hour Palette
+   PESUT: Editorial Liquid Glass x Indigo Hour Palette
    Fonts: Gloock (serif), Crimson Pro (italic), Work Sans (sans), IBM Plex Mono
    Palette: #23284F · #403D6E · #826897 · #D8A29E · #F4C99E + 11px hatching
    ========================================================================== */
@@ -710,7 +710,7 @@ section.band {
 }
 
 /* ==========================================================================
-   SECTION 01 — CONSOLE & EDITORIAL SPECS BAR
+   SECTION 01: CONSOLE & EDITORIAL SPECS BAR
    ========================================================================== */
 
 .console {
@@ -948,7 +948,7 @@ section.band {
 }
 
 /* ==========================================================================
-   SECTION 02 — AUTONOMOUS TRIAGE & ACTION QUEUE
+   SECTION 02: AUTONOMOUS TRIAGE & ACTION QUEUE
    ========================================================================== */
 
 .findings-stack {
@@ -1111,7 +1111,7 @@ section.band {
 }
 
 /* ==========================================================================
-   SECTION 03 — GLOBAL TAX & NET EARNINGS TABLE
+   SECTION 03: GLOBAL TAX & NET EARNINGS TABLE
    ========================================================================== */
 
 .table-card {
@@ -1173,7 +1173,7 @@ table.editorial tbody tr:hover {
 }
 
 /* ==========================================================================
-   SECTION 04 — COMPARE (GHOST VS GLASS) & PERSISTENT MEMORY
+   SECTION 04: COMPARE (GHOST VS GLASS) & PERSISTENT MEMORY
    ========================================================================== */
 
 .compare-grid {

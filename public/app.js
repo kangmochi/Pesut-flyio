@@ -1,5 +1,5 @@
 /* ==========================================================================
-   PESUT — Editorial Interactions (Spotlight, Subtle Tilt, Reveal) + Live API
+   PESUT: Editorial Interactions (Spotlight, Subtle Tilt, Reveal) + Live API
    ========================================================================== */
 
 const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -76,7 +76,7 @@ function initTilt() {
 
 /* Helpers */
 function fmtMoney(cents, currency = "USD") {
-  if (cents === null || cents === undefined) return "—";
+  if (cents === null || cents === undefined) return "--";
   const val = (Number(cents) / 100).toLocaleString("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
@@ -141,7 +141,7 @@ function renderConsoleState() {
 
   if (currentState.latestRunStale) {
     showAlert(
-      "Cached audit snapshot uses an older schema. Click 'Run Live Audit' to generate a fresh v2 reconciled bookkeeping pack.",
+      "Cached audit snapshot uses an older schema. Click 'Run Live Audit' to generate a fresh v3 reconciled bookkeeping pack.",
       true
     );
   }
@@ -227,9 +227,9 @@ function renderConsoleState() {
       banner.classList.add("show");
       const statusPrefix =
         pub.status === "superseded"
-          ? `SUPERSEDED (exception ledger changed — re-publish for updated pack): `
+          ? `SUPERSEDED (exception ledger changed; re-publish for updated pack): `
           : pub.status === "partial"
-            ? `PARTIAL (${(pub.files || []).length}/${pub.expectedCount || 3} uploaded — retry resumes same folder): `
+            ? `PARTIAL (${(pub.files || []).length}/${pub.expectedCount || 3} uploaded; retry resumes same folder): `
             : pub.status === "conflict"
               ? `CONFLICT (content hash mismatch on ${pub.failedFile?.fileName || "file"}): `
               : pub.status === "failed"
@@ -255,7 +255,7 @@ function renderFindings(findings) {
   const el = document.getElementById("findingsList");
   if (!el) return;
   if (!findings.length) {
-    el.innerHTML = `<div class="glass glass-edge finding-card"><p class="mono" style="color:var(--indigo-100)">ALL CLEAR — 0 billing anomalies detected against your Box policy.</p></div>`;
+    el.innerHTML = `<div class="glass glass-edge finding-card"><p class="mono" style="color:var(--indigo-100)">ALL CLEAR: 0 billing anomalies detected against your Box policy.</p></div>`;
     return;
   }
 
@@ -405,7 +405,7 @@ window.runLiveAudit = async function () {
     currentState.exceptions = data.exceptions;
     renderConsoleState();
     showAlert(
-      `Live audit verified in ${data.run.totalDurationMs}ms — ${data.run.summary.countriesObserved} countries reconciled, ${data.run.summary.escalatedCount} escalated, ${data.run.summary.suppressedCount} auto-suppressed.`
+      `Live audit verified in ${data.run.totalDurationMs}ms: ${data.run.summary.countriesObserved} countries reconciled, ${data.run.summary.escalatedCount} escalated, ${data.run.summary.suppressedCount} auto-suppressed.`
     );
   } catch (err) {
     showAlert(`Audit error: ${err.message}`, true);
@@ -444,7 +444,7 @@ window.publishToBox = async function () {
 
 window.openExceptionModal = function (item) {
   pendingException = item;
-  setText("exModalSubtitle", `${item.ruleId} — ${item.title}`);
+  setText("exModalSubtitle", `${item.ruleId}: ${item.title}`);
   const inp = document.getElementById("exReasonInput");
   if (inp) {
     inp.value = String(item.customerEmail || "").includes("eve")
@@ -475,7 +475,7 @@ window.submitException = async function () {
     currentState.exceptions = data.exceptions;
     window.closeExceptionModal();
     renderConsoleState();
-    showAlert("Exception saved to SQLite memory — Pesut now auto-suppresses this finding.");
+    showAlert("Exception saved to SQLite memory. Pesut now auto-suppresses this finding.");
   } catch (err) {
     showAlert(`Failed to save exception: ${err.message}`, true);
   }
@@ -489,7 +489,7 @@ window.revokeException = async function (fp) {
     currentState.latestRun = data.latestRun;
     currentState.exceptions = data.exceptions;
     renderConsoleState();
-    showAlert("Exception revoked — Pesut re-escalated this finding.");
+    showAlert("Exception revoked. Pesut re-escalated this finding.");
   } catch (err) {
     showAlert(`Failed to revoke exception: ${err.message}`, true);
   }
@@ -562,11 +562,11 @@ function renderProofPage(data) {
     lDet.innerHTML = `
       <div class="code-strip">
         <div style="color:var(--indigo-100)">Paddle Custom API Connector</div>
-        <div>Calls: ${l.paddle.count} · Success: ${l.paddle.successRatePct ?? "—"}% · p50: ${l.paddle.p50Ms ?? "—"}ms · p95: ${l.paddle.p95Ms ?? "—"}ms</div>
+        <div>Calls: ${l.paddle.count} · Success: ${l.paddle.successRatePct ?? "--"}% · p50: ${l.paddle.p50Ms ?? "--"}ms · p95: ${l.paddle.p95Ms ?? "--"}ms</div>
       </div>
       <div class="code-strip">
         <div style="color:var(--indigo-75)">Box OAuth Connector</div>
-        <div>Calls: ${l.box.count} · Success: ${l.box.successRatePct ?? "—"}% · p50: ${l.box.p50Ms ?? "—"}ms · p95: ${l.box.p95Ms ?? "—"}ms</div>
+        <div>Calls: ${l.box.count} · Success: ${l.box.successRatePct ?? "--"}% · p50: ${l.box.p50Ms ?? "--"}ms · p95: ${l.box.p95Ms ?? "--"}ms</div>
       </div>
     `;
   }

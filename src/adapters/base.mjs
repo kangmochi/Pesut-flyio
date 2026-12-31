@@ -2,7 +2,7 @@
  * Provider-agnostic BillingAdapter interface for Pesut.
  *
  * All audit rules, global tax/net-earnings calculations, exception suppression,
- * and action drafting operate exclusively on these normalized domain models—
+ * and action drafting operate exclusively on these normalized domain models,
  * allowing Pesut to run live on Paddle today and plug in Stripe or Lemon Squeezy
  * adapters without changing a single line of agent logic.
  *

@@ -52,7 +52,7 @@ export function computeItemMonthlyCents(item, fallbackInterval = "month", fallba
 }
 
 /**
- * Pesut 4-Cycle Autonomous Agent Loop (100% deterministic — 0 LLM math):
+ * Pesut 4-Cycle Autonomous Agent Loop (100% deterministic, 0 LLM math):
  * 1. Observe & Reason against Personal Policy (Paddle live + Box pricing-policy.json + SQLite memory)
  * 2. Run 3 Core Deterministic Billing Rules + Global Tax/Fee/Net-Earnings per Country & Currency
  * 3. Autonomous Triage (AUTO-SUPPRESSED vs ESCALATE TO OWNER) + Delta Tracking

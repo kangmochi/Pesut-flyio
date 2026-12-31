@@ -2,9 +2,9 @@ import { formatMoney, isValidRunSchema } from "./engine.mjs";
 
 /**
  * Generates the Bookkeeping-Ready Evidence Pack (3 real Box files):
- * 1. audit-report.md — Executive summary, triage decisions, global tax/net-earnings table, & action drafts
- * 2. findings.csv    — Deterministic currency-neutral spreadsheet-ready rows (CSV formula-injection safe)
- * 3. evidence.json   — Machine-verifiable object IDs, policy hash, & telemetry
+ * 1. audit-report.md: Executive summary, triage decisions, global tax/net-earnings table, & action drafts
+ * 2. findings.csv:    Deterministic currency-neutral spreadsheet-ready rows (CSV formula-injection safe)
+ * 3. evidence.json:   Machine-verifiable object IDs, policy hash, & telemetry
  */
 export function buildEvidencePack(run) {
   if (!isValidRunSchema(run)) {
@@ -54,7 +54,7 @@ export function buildEvidencePack(run) {
     ``,
     `- **Run ID:** \`${run.runId}\` (Schema v${run.schemaVersion})`,
     `- **Generated At:** ${run.createdAt}`,
-    `- **Billing Adapter:** \`${run.provider}\` (${run.environment} — bookkeeping-ready evidence pack)`,
+    `- **Billing Adapter:** \`${run.provider}\` (${run.environment}, bookkeeping-ready evidence pack)`,
     `- **Box Policy File:** \`/${run.policyMeta?.folderName || "Billing-Policies"}/${run.policyMeta?.fileName || "pricing-policy.json"}\` (SHA-256: \`${(run.policyMeta?.sha256 || "n/a").slice(0, 16)}...\`)`,
     ``,
     `## 1. Executive Summary`,
@@ -72,7 +72,7 @@ export function buildEvidencePack(run) {
           (c) =>
             `| ${c.countryCode} | ${c.currencyCode} | ${c.transactionCount} | ${formatMoney(c.subtotalCents, c.currencyCode)} | -${formatMoney(c.discountCents || 0, c.currencyCode)} | ${formatMoney(c.taxCents, c.currencyCode)} | ${formatMoney(c.billedCents ?? Math.max(0, c.subtotalCents - (c.discountCents || 0)) + c.taxCents, c.currencyCode)} | ${c.effectiveTaxRatePct}% | ${formatMoney(c.feeCents, c.currencyCode)} | **${formatMoney(c.earningsCents, c.currencyCode)}** |`
         )
-      : [`| *(none)* | — | 0 | $0.00 | -$0.00 | $0.00 | $0.00 | 0% | $0.00 | $0.00 |`]),
+      : [`| *(none)* | - | 0 | $0.00 | -$0.00 | $0.00 | $0.00 | 0% | $0.00 | $0.00 |`]),
     ``,
     `## 3. Escalated Findings & Human-in-the-Loop Action Queue (${escalated.length})`,
     ``,
@@ -94,7 +94,7 @@ export function buildEvidencePack(run) {
     ...(suppressed.length > 0
       ? suppressed.map(
           (f) =>
-            `- \`${f.ruleId}\` — **${f.title}** | Reason: _"${f.exception?.reason || "Approved by owner"}"_ (approved ${f.exception?.updatedAt || ""})`
+            `- \`${f.ruleId}\`: **${f.title}** | Reason: _"${f.exception?.reason || "Approved by owner"}"_ (approved ${f.exception?.updatedAt || ""})`
         )
       : [`None.`]),
     ``,
