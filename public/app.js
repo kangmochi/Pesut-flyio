@@ -530,8 +530,8 @@ function renderProofPage(data) {
           .map(
             (t) => `
           <div class="telemetry-row">
-            <span>${esc(t.method)} ${esc(t.endpoint)}</span>
-            <span style="color:var(--indigo-100)">${t.status} · ${t.latencyMs}ms ${t.requestId ? `· ${esc(t.requestId.slice(0, 12))}` : ""}</span>
+            <span class="telemetry-ep" title="${esc(t.method)} ${esc(t.endpoint)}">${esc(t.method)} ${esc(t.endpoint)}</span>
+            <span class="telemetry-meta tabular-nums">${t.status} · ${t.latencyMs}ms${t.requestId ? ` · ${esc(t.requestId.slice(0, 8))}` : ""}</span>
           </div>`
           )
           .join("")
