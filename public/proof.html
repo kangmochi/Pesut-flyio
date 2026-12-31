@@ -189,8 +189,12 @@
       badge.textContent = probe.passed ? "PASS · 200 READ / 403 WRITE BLOCKED" : "CHECK FAILED";
       document.getElementById("probeReadResult").innerHTML =
         `Status: <span class="text-peachGold">HTTP ${probe.readCheck.status}</span> · ${probe.readCheck.latencyMs}ms<br/>Request ID: ${esc(probe.readCheck.requestId || "n/a")}`;
-      document.getElementById("probeWriteResult").innerHTML =
-        `Status: <span class="text-roseDust">HTTP ${probe.writeBlockCheck.status}</span> (${esc(probe.writeBlockCheck.errorCode || "forbidden")}) · ${probe.writeBlockCheck.latencyMs}ms<br/>Detail: ${esc(probe.writeBlockCheck.errorDetail || "Write operation denied")}`;
+      const writeChecks = Array.isArray(probe.writeChecks) && probe.writeChecks.length
+        ? probe.writeChecks
+        : [probe.writeBlockCheck];
+      document.getElementById("probeWriteResult").innerHTML = writeChecks
+        .map((c) => `<div><strong>${esc(c.method)} ${esc(c.endpoint)}</strong> → <span class="text-roseDust">HTTP ${c.status}</span> (${esc(c.errorCode || "forbidden")}: ${esc(c.errorDetail || "denied")}) · ${c.latencyMs}ms</div>`)
+        .join("");
 
       if (perm) {
         const list = Array.isArray(perm.permissions) && perm.permissions.length

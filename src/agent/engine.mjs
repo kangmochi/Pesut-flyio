@@ -303,6 +303,7 @@ export function runPesutAudit({ snapshot, policy, policyMeta, previousRun = null
         currencyCode: txn.currencyCode || "USD",
         transactionCount: 0,
         subtotalCents: 0,
+        discountCents: 0,
         taxCents: 0,
         feeCents: 0,
         earningsCents: 0,
@@ -313,6 +314,7 @@ export function runPesutAudit({ snapshot, policy, policyMeta, previousRun = null
     const bucket = byCountry.get(cc);
     bucket.transactionCount += 1;
     bucket.subtotalCents += txn.subtotalCents || 0;
+    bucket.discountCents += txn.discountCents || 0;
     bucket.taxCents += txn.taxCents || 0;
     if (txn.feeCents !== null && txn.feeCents !== undefined) {
       bucket.feeCents += txn.feeCents;
@@ -334,19 +336,23 @@ export function runPesutAudit({ snapshot, policy, policyMeta, previousRun = null
   }
 
   const taxByCountry = [...byCountry.values()]
-    .map((b) => ({
-      countryCode: b.countryCode,
-      currencyCode: b.currencyCode,
-      transactionCount: b.transactionCount,
-      subtotalCents: b.subtotalCents,
-      taxCents: b.taxCents,
-      feeCents: b.feeCents,
-      earningsCents: b.earningsCents,
-      effectiveTaxRatePct:
-        b.subtotalCents > 0 ? Number(((b.taxCents / b.subtotalCents) * 100).toFixed(2)) : 0,
-      taxRatesObserved: [...b.taxRatesObserved],
-      transactionIds: b.transactionIds,
-    }))
+    .map((b) => {
+      const taxableCents = Math.max(0, b.subtotalCents - (b.discountCents || 0));
+      return {
+        countryCode: b.countryCode,
+        currencyCode: b.currencyCode,
+        transactionCount: b.transactionCount,
+        subtotalCents: b.subtotalCents,
+        discountCents: b.discountCents || 0,
+        taxCents: b.taxCents,
+        feeCents: b.feeCents,
+        earningsCents: b.earningsCents,
+        effectiveTaxRatePct:
+          taxableCents > 0 ? Number(((b.taxCents / taxableCents) * 100).toFixed(2)) : 0,
+        taxRatesObserved: [...b.taxRatesObserved],
+        transactionIds: b.transactionIds,
+      };
+    })
     .sort((a, b) => b.earningsCents - a.earningsCents || b.subtotalCents - a.subtotalCents);
 
   // ---------------------------------------------------------------------------
